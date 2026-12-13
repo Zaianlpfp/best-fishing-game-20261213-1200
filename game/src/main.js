@@ -2,7 +2,7 @@
 // count the catch, spend it on tackle, and do it again at a better hour.
 // Spots and phases change what bites; gear changes what you can land.
 
-import { PHASES, SPOTS, GEAR, SPECIES, rollBite, rollWeight, catchValue, speciesById, spotById } from './data.js';
+import { PHASES, SPOTS, GEAR, SPECIES, rollBite, rollWeight, catchValue, speciesById, spotById, tideForDay, depthBandName } from './data.js';
 import { drawScene, WATER_Y, H } from './scene.js';
 import { drawFish } from './fish-art.js';
 import { renderHud, renderLog, renderShop, showPanel, banner } from './panels.js';
@@ -24,7 +24,7 @@ const s = {
   hooked: null, tension: 0, surging: false, telegraph: 0, surgeClock: 3,
   redClock: 0, slackClock: 0, staminaFrac: 1, streak: 0,
   ambient: [], particles: [], message: 'Hold mouse or Space to charge your cast',
-  holding: false, demo: false,
+  holding: false, demo: false, tide: tideForDay(1), hookDepth: 0.5, shadow: 0, perfects: 0,
   onSpot: (id) => chooseSpot(id),
   onBuy: (kind, tier) => buyGear(kind, tier),
 };
@@ -66,6 +66,20 @@ function bubbles(x, y, n = 5) {
   for (let i = 0; i < n; i++) {
     s.particles.push({ kind: 'bubble', x: x + rand(-14, 14), y: y + rand(-6, 10),
       vx: rand(-6, 6), vy: rand(-34, -16), r: rand(2, 5), age: 0, life: rand(0.8, 1.6) });
+  }
+}
+
+function syncHookY() { s.hookY = WATER_Y + 26 + s.hookDepth * (H - WATER_Y - 86); }
+function adjustDepth(dir) {
+  if (s.state !== 'waiting' && s.state !== 'idle') return;
+  s.hookDepth = Math.min(0.97, Math.max(0.1, s.hookDepth + dir * 0.09));
+  syncHookY();
+  if (s.state === 'waiting') {
+    // re-deal who is down there: the new band calls its own fish
+    s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), s.bobber.reach ?? 0.6, Math.random, s.hookDepth);
+    s.shadow = Math.max(0, s.shadow - 0.35);
+    s.message = `Hook ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)}`;
+    bubbles(s.bobber.x, s.hookY, 4);
   }
 }
 
@@ -119,13 +133,15 @@ function landCast() {
   const reach = s.bobber.reach;
   s.state = 'waiting';
   s.bobber.y = WATER_Y + 2;
-  s.hookY = WATER_Y + 30 + s.spot.depth * (H - WATER_Y - 90) * (0.55 + reach * 0.5);
-  s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), reach);
+  s.hookDepth = Math.min(0.97, Math.max(0.12, s.spot.depth * (0.45 + reach * 0.62)));
+  syncHookY();
+  s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), reach, Math.random, s.hookDepth);
+  s.shadow = 0;
   const eagerness = s.biteSpecies.activity[s.phaseIndex];
-  s.biteTimer = rand(2.4, 6.5) * (3.2 / Math.max(1, eagerness));
+  s.biteTimer = rand(2.4, 6.5) * (3.2 / Math.max(1, eagerness)) / s.tide.bite;
   s.nibbleTimer = rand(0.9, 1.8);
   splash(s.bobber.x);
-  s.message = reach > 0.8 ? 'A long cast — deep water, big shadows…' : 'Watch the bobber…';
+  s.message = `Hook at ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)} · ↑↓ to move it`;
 }
 
 function startBite() {
@@ -138,6 +154,7 @@ function startBite() {
 }
 
 function hookFish(perfect) {
+  if (perfect) s.perfects += 1;
   const species = s.biteSpecies;
   const kg = rollWeight(species);
   s.hooked = {
@@ -169,7 +186,7 @@ function loseFish(why) {
 
 function landFish() {
   const { species, kg } = s.hooked;
-  const value = catchValue(species, kg, s.streak);
+  const value = catchValue(species, kg, s.streak) + (s.perfects > 1 ? s.perfects * 2 : 0);
   const isNew = !s.seen.has(species.id);
   s.seen.add(species.id);
   s.streak += 1;
@@ -249,10 +266,11 @@ function endDay() {
 function startNextDay() {
   document.getElementById('day-card').hidden = true;
   s.day += 1;
+  s.tide = tideForDay(s.day); s.perfects = 0;
   s.phaseIndex = 0; s.phase = PHASES[0]; s.phaseClock = 0;
   s.log = []; s.earnedToday = 0; s.streak = 0;
   s.quest = { goal: 300 + (s.day - 1) * 150, bonus: 80 + (s.day - 1) * 40, done: false };
-  banner('◑ Dawn', `Day ${s.day} — target ${s.quest.goal} coins`, 1800);
+  banner('◑ Dawn', `Day ${s.day} · ${s.tide.icon} ${s.tide.name} — ${s.tide.hint}`, 2100);
   stockAmbient();
   endCast();
 }
@@ -289,7 +307,11 @@ function update(dt, t) {
     if (b.t >= 1) landCast();
   } else if (s.state === 'waiting') {
     s.bobber.y = WATER_Y + 2 + Math.sin(t * 2.4) * 2.4;
-    s.biteTimer -= dt;
+    s.bobber.x = Math.min(940, Math.max(360, s.bobber.x + s.tide.drift * dt));
+    const affinity = s.biteSpecies
+      ? Math.exp(-Math.pow((s.biteSpecies.band - s.hookDepth) / 0.24, 2)) : 0.5;
+    s.shadow = Math.min(1, s.shadow + dt * (0.1 + affinity * 0.22) * s.tide.bite);
+    s.biteTimer -= dt * (0.55 + affinity * 0.9);
     s.nibbleTimer -= dt;
     if (s.nibbleTimer <= 0 && s.biteTimer > 0.7) {
       s.nibbleTimer = rand(1.0, 2.2);
@@ -408,6 +430,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 't' || e.key === 'T') { if (s.state === 'idle') advancePhase(); }
   else if (e.key === 'b' || e.key === 'B') showPanel('shop');
   else if (e.key === 'l' || e.key === 'L') showPanel('log');
+  else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); adjustDepth(1); }
+  else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); adjustDepth(-1); }
 });
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') release(); });
 document.getElementById('tab-log').addEventListener('click', () => showPanel('log'));
@@ -458,7 +482,7 @@ function stageShot(name) {
   s.bestCatch = seedLog[2];
   s.earnedToday = 144;
   s.coins = 486;
-  s.streak = 3;
+  s.streak = 3; s.tide = tideForDay(1); s.perfects = 2;
   if (name === 'cover') {
     s.phaseIndex = 2; s.phase = PHASES[2];
     s.spot = spotById('reef');
@@ -468,7 +492,7 @@ function stageShot(name) {
     s.state = 'fighting';
     s.hooked = { species: mahi, kg: 6.4, x: 648, y: 428, dir: -1, size: 118,
       stamina: 3.4, staminaMax: 7.5, distance: 312 };
-    s.tension = 0.68; s.staminaFrac = 0.45; s.surging = false;
+    s.tension = 0.68; s.staminaFrac = 0.45; s.surging = false; s.hookDepth = 0.32;
     s.message = 'Mahi-mahi on! Hold to reel — let go when it surges';
     stockAmbient();
     splash(648, true); bubbles(648, 428, 8);
@@ -479,6 +503,7 @@ function stageShot(name) {
     s.state = 'bite';
     s.bobber = { x: 632, y: WATER_Y + 13 };
     s.hookY = WATER_Y + 168;
+    s.hookDepth = 0.45; s.shadow = 0.92; s.biteSpecies = speciesById('koi');
     s.message = 'NOW! Press to hook it!';
     stockAmbient();
     s.ambient.unshift({ species: speciesById('koi'), x: 590, y: s.hookY + 6, dir: 1, size: 92, speed: 0, phase: 2, shade: 0.15 });
@@ -505,12 +530,13 @@ function stageShot(name) {
     s.gearTier = { rods: 1, lines: 0, lures: 3 };
     s.owned = { rods: new Set([0, 1]), lines: new Set([0]), lures: new Set([0, 3]) };
     s.state = 'waiting';
-    s.bobber = { x: 688, y: WATER_Y + 2 };
+    s.bobber = { x: 640, y: WATER_Y + 2 };
     s.hookY = WATER_Y + 286;
+    s.hookDepth = 0.88; s.shadow = 0.75; s.biteSpecies = speciesById('eel');
     s.message = 'Night over The Deep Drop — glow worm down';
     stockAmbient();
     s.ambient.unshift({ species: speciesById('eel'), x: 826, y: s.hookY + 6, dir: -1, size: 128, speed: 0, phase: 4, shade: 0.05 });
-    bubbles(688, s.hookY, 7);
+    bubbles(640, s.hookY, 7);
     showPanel('shop');
   }
   refresh();

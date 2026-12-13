@@ -13,8 +13,14 @@ request, every fish drawn and every sound synthesised in code.
 
 - **Cast** — hold mouse or Space to charge, release to throw. The gold zone
   reaches the deep band where the big fish live.
-- **Read the bite** — nibbles ripple the bobber first; the real bite throws a
-  **!** and splashes. Press fast to hook, faster for a PERFECT HOOK.
+- **Fish your depth** — while you wait, **↑ / ↓** raises and lowers the hook
+  through three depth bands (surface, mid, deep). Species bite hardest in
+  their own band, the gold tick on the depth ruler shows your metres, and a
+  **shadow silhouette** closes on the hook as the bite builds — read its
+  approach, then the nibbles, then the real bite's **!**. Press fast to hook,
+  faster for a PERFECT HOOK (perfects stack a coin bonus).
+- **The tide turns daily** — spring, rising, slack or falling: each tide
+  changes bite speed and drifts your bobber with the current.
 - **Fight, don't mash** — hold to reel while the tension needle sits in the
   green. The fish telegraphs its surge (a splash, “It gathers itself…”), then
   runs: let go or the line snaps. Too slack for too long and it slips the hook.
@@ -29,7 +35,8 @@ request, every fish drawn and every sound synthesised in code.
   lures that each call different species.
 
 Ten species in all — anchovy to bluefin tuna, plus an old boot and a sunken
-chest — each with its own silhouette, fight temperament and price.
+chest — each with its own silhouette, fight temperament and price, tracked in
+the ledger's species collection.
 
 ## Run it
 

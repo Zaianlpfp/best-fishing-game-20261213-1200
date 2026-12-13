@@ -97,7 +97,19 @@ export const spotById = (id) => SPOTS.find((s) => s.id === id);
 
 // Weighted pick of what bites: spot, phase and lure all move the odds,
 // and a longer cast reaches the deeper, richer band of water.
-export function rollBite(spotId, phaseIndex, lure, castReach, rng = Math.random) {
+export const TIDES = [
+  { id:'spring', name:'Spring tide', icon:'🌊', bite:1.35, drift:14, hint:'the water is alive — bites come fast' },
+  { id:'rising', name:'Rising tide', icon:'↗', bite:1.15, drift:7, hint:'fish push in with the water' },
+  { id:'slack', name:'Slack tide', icon:'〰', bite:0.85, drift:0, hint:'still water, patient fish' },
+  { id:'falling', name:'Falling tide', icon:'↘', bite:1.0, drift:-9, hint:'the current carries your bait out' },
+];
+export const tideForDay = (day) => TIDES[(day * 7 + 2) % TIDES.length];
+export function depthBandName(frac) {
+  return frac < 0.34 ? 'surface band — mackerel & mahi water'
+    : frac < 0.62 ? 'mid band — snapper & tuna water'
+    : 'deep band — grouper, eel & chest country';
+}
+export function rollBite(spotId, phaseIndex, lure, castReach, rng = Math.random, hookDepth = null) {
   const pool = [];
   for (const sp of SPECIES) {
     if (!sp.spots.includes(spotId)) continue;
@@ -106,6 +118,10 @@ export function rollBite(spotId, phaseIndex, lure, castReach, rng = Math.random)
     if (lure.favors.includes(sp.id)) w *= 3.2;
     if (sp.id === 'chest' || sp.id === 'boot') w *= 0.16;
     if (sp.rarity >= 4) w *= 0.35 + castReach * 0.9; // big fish live far out
+    if (hookDepth !== null) { // fish your depth: species bite hardest in their own band
+      const off = (sp.band - hookDepth) / 0.24;
+      w *= 0.3 + 1.9 * Math.exp(-off * off);
+    }
     pool.push([sp, w]);
   }
   let total = pool.reduce((a, [, w]) => a + w, 0);

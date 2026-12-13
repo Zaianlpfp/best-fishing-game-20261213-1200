@@ -1,7 +1,7 @@
 // panels.js — the two side panels: the catch log (what the day was worth)
 // and the tackle shop (gear that changes the cast). DOM, rebuilt on change.
 
-import { GEAR, PHASES } from './data.js';
+import { GEAR, PHASES, SPECIES } from './data.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -17,6 +17,7 @@ export function renderHud(s) {
   $('hud-clock').textContent = `${s.phase.icon} ${s.phase.name}`;
   $('hud-coins').textContent = `🪙 ${s.coins}`;
   $('hud-catches').textContent = `🐟 ${s.log.length} caught`;
+  if ($('hud-tide') && s.tide) $('hud-tide').textContent = `${s.tide.icon} ${s.tide.name}`;
   const quest = s.quest;
   $('hud-quest').textContent = quest.done
     ? `Target met ✓ +${quest.bonus} bonus`
@@ -37,7 +38,7 @@ export function renderHud(s) {
 
 export function renderLog(s) {
   const el = $('panel-log');
-  const rows = [...s.log].slice(-7).reverse().map((c) => `
+  const rows = [...s.log].slice(-5).reverse().map((c) => `
     <div class="log-row">
       <span><span class="what">${'★'.repeat(c.rarity)} ${c.name}</span>
       <span class="where">${c.kg.toFixed(1)} kg · ${c.spotName} · ${c.phaseName}${c.isNew ? ' · NEW!' : ''}</span></span>
@@ -52,7 +53,10 @@ export function renderLog(s) {
     ${rows || '<p class="log-empty">Nothing yet. Hold to charge a cast, release to throw, and watch the bobber. Dawn and dusk bite best; the reef pays better than the pier.</p>'}
     <div class="log-total"><span>Earned today</span><span>${s.earnedToday} 🪙</span></div>
     <div class="log-total"><span>Species found</span><span>${s.seen.size} / 10</span></div>
-    ${best}`;
+    ${best}
+    <div class="collection">${SPECIES.map((sp) =>
+      `<span class="${s.seen.has(sp.id) ? 'found' : ''}" title="${s.seen.has(sp.id) ? sp.name : 'not yet caught'}">${sp.shape === 'boot' ? '🥾' : sp.shape === 'chest' ? '🧰' : sp.rarity >= 5 ? '✨' : '🐟'}</span>`).join('')}</div>
+    <p class="panel-foot">↑ ↓ while waiting fishes a depth band — species bite hardest at home depth. Tide: ${s.tide ? s.tide.hint : ''}.</p>`;
 }
 
 export function renderShop(s) {

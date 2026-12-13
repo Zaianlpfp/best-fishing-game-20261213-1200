@@ -26,6 +26,7 @@ export function drawScene(ctx, s, t) {
   for (const f of s.ambient) {
     drawFish(ctx, f.species, f.x, f.y, f.size, f.dir, t + f.phase, f.shade ?? 0.62);
   }
+  drawShadowFish(ctx, s, t);
   drawPier(ctx, s, t);
   if (s.hooked) {
     const f = s.hooked;
@@ -37,6 +38,48 @@ export function drawScene(ctx, s, t) {
   if (s.state === 'fighting') drawTensionMeter(ctx, s);
   if (s.state === 'bite') drawBiteMark(ctx, s, t);
   if (s.message) drawMessage(ctx, s);
+  drawForeground(ctx, s, t);
+  // soft vignette so the eye stays on the water
+  const vg = ctx.createRadialGradient(W/2, H/2, H*0.42, W/2, H/2, H*0.95);
+  vg.addColorStop(0, 'rgba(4,12,24,0)'); vg.addColorStop(1, 'rgba(4,12,24,0.34)');
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+}
+
+// The fish you cannot see yet: a silhouette that closes on the hook as the
+// bite builds. Reading its approach is the tell before the !.
+function drawShadowFish(ctx, s, t) {
+  if ((s.state !== 'waiting' && s.state !== 'bite') || !s.biteSpecies || !s.bobber) return;
+  const p = s.state === 'bite' ? 1 : (s.shadow ?? 0);
+  if (p < 0.12) return;
+  const fromRight = s.biteSpecies.band > 0.5;
+  const startX = s.bobber.x + (fromRight ? 255 : -300);
+  const x = startX + (s.bobber.x - startX) * (0.25 + p * 0.72);
+  const y = s.hookY + Math.sin(t * 2.2) * 7 + (1 - p) * 26;
+  ctx.save();
+  ctx.globalAlpha = 0.25 + p * 0.65;
+  drawFish(ctx, s.biteSpecies, x, y, 74 + p * 46, fromRight ? -1 : 1, t * 1.3, 0.82 - p * 0.45);
+  ctx.restore();
+  if (p > 0.55 && s.state === 'waiting') {
+    ctx.fillStyle = 'rgba(255,247,230,0.9)';
+    ctx.font = '800 13px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('a shadow circles the hook…', s.bobber.x, WATER_Y - 26);
+    ctx.textAlign = 'left';
+  }
+}
+
+function drawForeground(ctx, s, t) {
+  // dark reeds framing the bottom corners, swaying
+  ctx.strokeStyle = 'rgba(8,34,40,0.85)'; ctx.lineCap = 'round';
+  for (const baseX of [18, 46, 78, 1196, 1228, 1258]) {
+    for (let b = 0; b < 3; b++) {
+      ctx.lineWidth = 6 - b;
+      ctx.beginPath();
+      ctx.moveTo(baseX + b * 8, H + 6);
+      ctx.quadraticCurveTo(baseX + b * 8 + Math.sin(t * 1.1 + baseX + b) * 14, H - 70,
+        baseX + b * 8 + Math.sin(t * 1.1 + baseX + b * 1.6) * 26, H - 128 - b * 22);
+      ctx.stroke();
+    }
+  }
 }
 
 function drawSky(ctx, s, t) {
@@ -77,6 +120,12 @@ function drawSky(ctx, s, t) {
     const cy = 44 + (i % 3) * 42;
     cloud(ctx, cx, cy, 46 + (i % 3) * 16);
   }
+  // layered headlands for depth
+  ctx.fillStyle = phase.id === 'night' ? 'rgba(16,34,64,0.8)' : 'rgba(70,100,140,0.35)';
+  ctx.beginPath(); ctx.moveTo(300, WATER_Y);
+  ctx.quadraticCurveTo(520, WATER_Y - 118, 720, WATER_Y - 44);
+  ctx.quadraticCurveTo(860, WATER_Y - 96, 1010, WATER_Y);
+  ctx.closePath(); ctx.fill();
   // far island and a lighthouse, the pier's neighbours
   ctx.fillStyle = phase.id === 'night' ? '#0d2038' : 'rgba(46,74,106,0.55)';
   ctx.beginPath();
@@ -155,6 +204,23 @@ function drawSea(ctx, s, t) {
     ctx.closePath(); ctx.fill();
   }
   ctx.restore();
+  // caustic light webbing on the upper water + drifting plankton motes
+  if (phase.id !== 'night') {
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 2;
+    for (let i = 0; i < 26; i++) {
+      const cx = (i * 173 + Math.sin(t * 0.7 + i) * 30 + W) % W;
+      const cy = WATER_Y + 26 + (i * 61) % 210;
+      ctx.beginPath(); ctx.ellipse(cx, cy, 34 + (i % 4) * 12, 7, 0.25, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+  ctx.fillStyle = 'rgba(220,245,255,0.5)';
+  for (let i = 0; i < 70; i++) {
+    const px = (i * 149 + t * (3 + (i % 5))) % W;
+    const py = WATER_Y + 18 + ((i * 83) % (H - WATER_Y - 40)) + Math.sin(t + i) * 5;
+    ctx.globalAlpha = 0.14 + 0.3 * Math.abs(Math.sin(t * 0.9 + i * 1.7));
+    ctx.beginPath(); ctx.arc(px, py, 1.5, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
   // surface wave line
   ctx.strokeStyle = 'rgba(255,255,255,0.75)';
   ctx.lineWidth = 2.6;
@@ -171,6 +237,14 @@ function drawSea(ctx, s, t) {
     const y = WATER_Y + frac * (H - WATER_Y);
     ctx.fillText(label, 14, y);
     ctx.fillRect(46, y - 1, 26, 1.4);
+  }
+  // your hook on the ruler: gold tick + metres, while a cast is out
+  if ((s.state === 'waiting' || s.state === 'bite') && s.hookDepth !== undefined) {
+    const y = WATER_Y + 26 + s.hookDepth * (H - WATER_Y - 86);
+    ctx.fillStyle = '#ffd94d';
+    ctx.beginPath(); ctx.moveTo(78, y); ctx.lineTo(92, y - 7); ctx.lineTo(92, y + 7); ctx.closePath(); ctx.fill();
+    ctx.font = '900 14px system-ui';
+    ctx.fillText(`${(s.hookDepth * 14).toFixed(1)} m`, 96, y + 5);
   }
 }
 
