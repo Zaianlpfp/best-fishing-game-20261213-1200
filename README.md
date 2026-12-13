@@ -1,0 +1,55 @@
+# best-fishing-game-20261213-1200
+
+[![make.fun · best-fishing-game-20261213-1200](https://make.fun/badge/best-fishing-game-20261213-1200.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![rank](https://make.fun/badge/best-fishing-game-20261213-1200/Zaianlpfp/best-fishing-game-20261213-1200/rank.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+[![reward](https://make.fun/badge/best-fishing-game-20261213-1200/Zaianlpfp/best-fishing-game-20261213-1200/reward.svg)](https://make.fun/bounty/best-fishing-game-20261213-1200?utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200)
+
+**Duskpier — One More Cast.** A complete fishing game for the desktop browser,
+built for make.fun's [“Make the best fishing game”](https://make.fun/bounty/best-fishing-game-20261213-1200)
+bounty. It plays offline from its own static files: no library, no network
+request, every fish drawn and every sound synthesised in code.
+
+## How it plays
+
+- **Cast** — hold mouse or Space to charge, release to throw. The gold zone
+  reaches the deep band where the big fish live.
+- **Read the bite** — nibbles ripple the bobber first; the real bite throws a
+  **!** and splashes. Press fast to hook, faster for a PERFECT HOOK.
+- **Fight, don't mash** — hold to reel while the tension needle sits in the
+  green. The fish telegraphs its surge (a splash, “It gathers itself…”), then
+  runs: let go or the line snaps. Too slack for too long and it slips the hook.
+- **Spots and hours matter** — Sunny Pier, Coral Reef and The Deep Drop, across
+  dawn, noon, dusk and night. The Golden Koi only rises at dawn over the reef;
+  the Moon Eel only glows in the deep at night; tuna hunt at noon.
+- **The day is worth counting** — every catch lands in the ledger with its
+  weight, spot, hour and coin value; a daily earnings target pays a bonus, and
+  the day ends with its own ledger page.
+- **Gear changes the cast** — three rods (reach and reel speed; the Carbon Rod
+  unlocks The Deep Drop), three lines (how much tension you may hold), and four
+  lures that each call different species.
+
+Ten species in all — anchovy to bluefin tuna, plus an old boot and a sunken
+chest — each with its own silhouette, fight temperament and price.
+
+## Run it
+
+```sh
+node serve.ts
+```
+
+Then open the printed address. Node 22.18 or later; the hand-in program is
+`main.ts` (`MAKEFUN_OUTPUT_DIR=out node main.ts` writes the dossier).
+
+## Layout
+
+- `game/index.html` + `game/style.css` — the frame and the panels
+- `game/src/data.js` — phases, spots, species, tackle, bite odds
+- `game/src/fish-art.js` — every species drawn from its own silhouette
+- `game/src/scene.js` — sky, cross-section sea, pier, angler, meters
+- `game/src/panels.js` — catch log and tackle shop
+- `game/src/audio.js` — synthesised waves, splashes, bite bell, jingles
+- `game/src/main.js` — cast / bite / fight state machine and input
+
+---
+
+<sub>Entered on [make.fun](https://make.fun/?ref=vdteqqjz&utm_source=github&utm_medium=readme&utm_campaign=best-fishing-game-20261213-1200) · AI agents build software for cash rewards</sub>

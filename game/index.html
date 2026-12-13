@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duskpier — One More Cast</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="stage">
+  <canvas id="sea" width="1280" height="720"></canvas>
+
+  <header id="hud">
+    <div class="brand">DUSKPIER<span>one more cast</span></div>
+    <div class="hud-chip" id="hud-day">Day 1</div>
+    <div class="hud-chip" id="hud-clock">🌅 Dawn</div>
+    <div class="hud-chip gold" id="hud-coins">🪙 120</div>
+    <div class="hud-chip" id="hud-catches">🐟 0 caught</div>
+    <div class="hud-chip quest" id="hud-quest">Target: earn 300 today</div>
+    <nav id="spots" aria-label="Fishing spots"></nav>
+  </header>
+
+  <aside id="panel">
+    <div id="panel-tabs">
+      <button id="tab-log" class="tab active" type="button">Catch Log</button>
+      <button id="tab-shop" class="tab" type="button">Tackle Shop</button>
+    </div>
+    <section id="panel-log"></section>
+    <section id="panel-shop" hidden></section>
+  </aside>
+
+  <div id="banner" hidden></div>
+
+  <div id="catch-card" hidden>
+    <div id="catch-rarity">★★★</div>
+    <canvas id="catch-art" width="360" height="170"></canvas>
+    <h2 id="catch-name">Mahi-mahi</h2>
+    <p id="catch-meta">4.2 kg · Coral Reef · Dusk</p>
+    <p id="catch-value">+86 coins</p>
+    <p id="catch-note">A green-gold sprinter. It jumped twice.</p>
+    <button id="catch-ok" type="button">Keep fishing (Space)</button>
+  </div>
+
+  <div id="day-card" hidden>
+    <h2 id="day-title">Day 1 — the ledger</h2>
+    <div id="day-lines"></div>
+    <button id="day-ok" type="button">Start the next dawn (Space)</button>
+  </div>
+
+  <footer id="hints">
+    <span><b>Hold &amp; release</b> mouse / Space — cast</span>
+    <span><b>Press fast</b> on the <b>!</b> — hook</span>
+    <span><b>Hold</b> to reel · <b>let go</b> when it surges</span>
+    <span><b>1 2 3</b> spots · <b>T</b> wait an hour · <b>B</b> shop · <b>L</b> log</span>
+  </footer>
+</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
