@@ -1,4 +1,4 @@
-// serve.ts — play Duskpier locally: `node serve.ts`, then open the printed
+// serve.ts — play The Aurora Hole locally: `node serve.ts`, then open the printed
 // address. A tiny static server for game/ (Node 22, standard library only);
 // the game itself makes no network requests beyond its own files.
 
@@ -34,5 +34,5 @@ const server = createServer(async (req, res) => {
 server.listen(0, '127.0.0.1', () => {
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
-  console.log(`Duskpier is fishing at http://127.0.0.1:${port}/`);
+  console.log(`The Aurora Hole is fishing at http://127.0.0.1:${port}/`);
 });

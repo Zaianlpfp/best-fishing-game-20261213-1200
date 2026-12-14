@@ -1,608 +1,593 @@
-// main.js — the game itself: cast, wait, read the bite, fight the fish,
-// count the catch, spend it on tackle, and do it again at a better hour.
-// Spots and phases change what bites; gear changes what you can land.
+// main.js — the game itself: drill a hole, drop the jig, read the shadow
+// on the sonar, strike on the bite, and fight the fish up through the ice.
+//
+// The loop: hold & release to drop the jig to a depth, work it with the
+// arrow keys while a shadow closes in, strike fast on the "!", then hold
+// to reel and let go when the fish telegraphs its surge. Spots and hours
+// change what bites; gear changes what you can land; the log counts the
+// day and the shop spends it.
 
-import { PHASES, SPOTS, GEAR, SPECIES, WEATHER, rollBite, rollWeight, catchValue, comboMult, speciesById, spotById, tideForDay, weatherForDay, huntForDay, depthBandName } from './data.js';
-import { drawScene, WATER_Y, H } from './scene.js';
-import { drawFish } from './fish-art.js';
-import { renderHud, renderLog, renderShop, showPanel, banner } from './panels.js';
-import { wakeAudio, sfx } from './audio.js';
+import { SPECIES, SPOTS, HOURS, GEAR, huntForDay, weatherForDay, pickSpecies, rollWeight }
+  from './species-and-spots.js';
+import { drawFish } from './fish-silhouettes.js';
+import { W, H, ICE_Y, WATER_Y, HOLE_X, depthToY, drawLake, drawFisher }
+  from './frozen-lake-scene.js';
+import { renderLog, renderShop, starsFor } from './catch-log-and-shop.js';
+import { sfx } from './sound-synth.js';
 
-const canvas = document.getElementById('sea');
+const canvas = document.getElementById('lake');
 const ctx = canvas.getContext('2d');
-const PHASE_SECONDS = 80;
+const $ = (id) => document.getElementById(id);
 
 const s = {
-  day: 1, phaseIndex: 0, phase: PHASES[0], phaseClock: 0,
-  spot: SPOTS[0], spots: SPOTS,
-  coins: 120, earnedToday: 0, log: [], seen: new Set(), bestCatch: null,
-  quest: { goal: 300, bonus: 80, done: false },
-  gearTier: { rods: 0, lines: 0, lures: 0 },
-  owned: { rods: new Set([0]), lines: new Set([0]), lures: new Set([0]) },
-  state: 'idle', power: 0, powerDir: 1, castSwing: 0,
-  bobber: null, hookY: WATER_Y + 90, biteSpecies: null, biteTimer: 0, nibbleTimer: 0,
-  hooked: null, tension: 0, surging: false, telegraph: 0, surgeClock: 3,
-  redClock: 0, slackClock: 0, staminaFrac: 1, streak: 0,
-  ambient: [], particles: [], message: 'Hold mouse or Space to charge your cast',
-  holding: false, demo: false, tide: tideForDay(1), weather: weatherForDay(1), hunt: huntForDay(1),
-  hookDepth: 0.5, shadow: 0, perfects: 0,
-  onSpot: (id) => chooseSpot(id),
-  onBuy: (kind, tier) => buyGear(kind, tier),
+  phase: 'idle',            // idle | charging | waiting | fight | caught | dayend
+  day: 1, hourIdx: 2, spotIdx: 0,
+  coins: 120, dayCoins: 0, log: [], combo: 0,
+  gear: { rod: 0, line: 0, jig: 0, sonar: 1 },
+  hunt: huntForDay(1), huntCaught: 0, huntDone: false,
+  weather: weatherForDay(1),
+  holding: false, charge: 0, jigDepth: 2.2,
+  shadow: null, biteIn: 0, biteWindow: 0, nibble: 0, perfect: false,
+  fight: null, splash: 0, demo: false, panel: null, mouthPos: null,
+  calloutUntil: 0,
 };
 
-const rod = () => GEAR.rods[s.gearTier.rods];
-const line = () => GEAR.lines[s.gearTier.lines];
-const lure = () => GEAR.lures[s.gearTier.lures];
-const rand = (a, b) => a + Math.random() * (b - a);
+const spot = () => SPOTS[s.spotIdx];
+const hour = () => HOURS[s.hourIdx];
+const snapPoint = () => [1.0, 1.25, 1.5][s.gear.line];
+const greenHalf = () => 0.17 * [1, 1.35, 1.7][s.gear.rod];
+const comboMult = () => Math.min(2, 1 + 0.2 * Math.max(0, s.combo - 1));
 
-// ---------- ambient life ----------
-function stockAmbient() {
-  s.ambient = [];
-  const locals = SPECIES.filter((sp) => sp.spots.includes(s.spot.id) && sp.activity[s.phaseIndex] > 0
-    && sp.shape !== 'boot' && sp.shape !== 'chest');
-  for (let i = 0; i < 8 && locals.length; i++) {
-    const species = locals[i % locals.length];
-    s.ambient.push({
-      species, x: rand(360, 1180), dir: Math.random() < 0.5 ? 1 : -1,
-      y: WATER_Y + 40 + species.band * (H - WATER_Y - 110) + rand(-16, 16),
-      size: rand(34, 74), speed: rand(14, 34), phase: rand(0, 9),
-    });
-  }
+// ---------- HUD ----------
+function refreshHud() {
+  $('hud-day').textContent = 'Day ' + s.day;
+  $('hud-hour').textContent = hour().name;
+  $('hud-coins').textContent = s.coins + ' coins';
+  $('hud-weather').textContent = s.weather.name;
+  $('hud-hunt').textContent =
+    `Hunt: ${s.hunt.name} ${Math.min(s.huntCaught, s.hunt.quota)}/${s.hunt.quota} · +${s.hunt.bonus}`;
+  const combo = $('hud-combo');
+  combo.hidden = s.combo < 2;
+  combo.textContent = 'COMBO ×' + s.combo;
+  document.querySelectorAll('.spot-btn').forEach((btn, i) => {
+    btn.classList.toggle('active', i === s.spotIdx);
+  });
 }
 
-function splash(x, big = false) {
-  s.particles.push({ kind: 'ring', x, age: 0, life: 1.1 });
-  const drops = big ? 26 : 12;
-  for (let i = 0; i < drops; i++) {
-    s.particles.push({
-      kind: 'drop', x: x + rand(-8, 8), y: WATER_Y - 2,
-      vx: rand(-70, 70), vy: rand(-190, -60) * (big ? 1.35 : 1),
-      r: rand(1.6, 3.6), age: 0, life: rand(0.45, 0.8),
-    });
+function buildSpotButtons() {
+  $('spots').innerHTML = SPOTS.map((sp, i) =>
+    `<button class="spot-btn" data-spot="${i}" type="button">${i + 1} · ${sp.name}<small>${sp.blurb}</small></button>`
+  ).join('');
+  document.querySelectorAll('.spot-btn').forEach((btn) => {
+    btn.addEventListener('click', () => chooseSpot(Number(btn.dataset.spot)));
+  });
+}
+
+let bannerTimer = 0;
+function banner(html, ms = 1900) {
+  const el = $('banner');
+  el.innerHTML = html;
+  el.hidden = false;
+  clearTimeout(bannerTimer);
+  if (!s.demo) bannerTimer = setTimeout(() => { el.hidden = true; }, ms);
+}
+function callout(html, danger = false) {
+  const el = $('callout');
+  el.innerHTML = html;
+  el.className = danger ? 'danger' : '';
+  el.hidden = !html;
+}
+
+// ---------- panels ----------
+function openPanel(which) {
+  s.panel = which;
+  $('panel').hidden = !which;
+  if (!which) return;
+  $('panel-log').hidden = which !== 'log';
+  $('panel-shop').hidden = which !== 'shop';
+  $('tab-log').classList.toggle('active', which === 'log');
+  $('tab-shop').classList.toggle('active', which === 'shop');
+  if (which === 'log') renderLog($('panel-log'), panelState());
+  else renderShop($('panel-shop'), panelState(), buyGear);
+}
+function panelState() {
+  return { day: s.day, log: s.log, dayCoins: s.dayCoins, hunt: s.hunt,
+           huntCaught: s.huntCaught, huntDone: s.huntDone, gear: s.gear, coins: s.coins };
+}
+function buyGear(id) {
+  const line = GEAR.find((g) => g.id === id);
+  const next = line.tiers[s.gear[id] + 1];
+  if (!next || s.coins < next.price) return;
+  s.coins -= next.price;
+  s.gear[id] += 1;
+  sfx.coin();
+  banner(next.name.toUpperCase() + '<small>' + next.effect + '</small>');
+  refreshHud();
+  openPanel('shop');
+}
+
+// ---------- choosing where and when ----------
+function chooseSpot(i) {
+  if (s.phase === 'fight' || s.demo) return;
+  s.spotIdx = i;
+  resetToIdle();
+  banner(spot().name.toUpperCase() + '<small>' + spot().blurb + '</small>');
+  refreshHud();
+}
+function cycleHour() {
+  if (s.phase === 'fight' || s.demo) return;
+  s.hourIdx = (s.hourIdx + 1) % HOURS.length;
+  resetToIdle();
+  banner(hour().name.toUpperCase() + '<small>' + hour().blurb + '</small>');
+  refreshHud();
+}
+function resetToIdle() {
+  s.phase = 'idle';
+  s.shadow = null;
+  s.fight = null;
+  s.biteWindow = 0;
+  $('tension-wrap').hidden = true;
+  $('spots').style.visibility = '';
+  callout('');
+}
+
+// ---------- the cast: drop the jig ----------
+function pressDown() {
+  if (s.demo) return;
+  if (s.phase === 'caught') { closeCatchCard(); return; }
+  if (s.phase === 'dayend') { startNextDay(); return; }
+  s.holding = true;
+  if (s.phase === 'idle') { s.phase = 'charging'; s.charge = 0; }
+  else if (s.phase === 'waiting' && s.biteWindow > 0) strike();
+}
+function pressUp() {
+  s.holding = false;
+  if (s.demo) return;
+  if (s.phase === 'charging') dropJig();
+}
+function dropJig() {
+  const maxDepth = spot().depthMax;
+  s.jigDepth = Math.max(0.8, Math.min(maxDepth, 0.8 + s.charge * (maxDepth - 0.8)));
+  s.phase = 'waiting';
+  s.splash = 0.7;
+  sfx.plip();
+  scheduleBite();
+}
+function scheduleBite() {
+  const species = pickSpecies(spot(), hour().id, s.gear.jig, Math.random);
+  const depthFit = Math.max(0.25, 1 - Math.abs(species.depth - s.jigDepth) / 3.2);
+  const speed = hour().bite * s.weather.bite * depthFit * [1, 1.3, 1.55][s.gear.jig];
+  s.biteIn = (2.6 + Math.random() * 3.4) / speed;
+  s.shadow = { species, kg: rollWeight(species, Math.random), approach: 0, side: Math.random() < 0.5 ? -1 : 1 };
+  s.biteWindow = 0;
+  s.nibble = 0;
+}
+
+// ---------- the strike ----------
+function strike() {
+  const sinceBite = 0.9 - s.biteWindow;
+  s.perfect = sinceBite < 0.35;
+  const { species, kg } = s.shadow;
+  s.phase = 'fight';
+  s.fight = {
+    species, kg, dist: 0.72, tension: 0.42,
+    surgeState: 'rest', surgeIn: 1.6 + Math.random() * 1.8, slack: 0,
+    x: HOLE_X + 330, y: depthToY(Math.min(species.depth, spot().depthMax)),
+  };
+  s.shadow = null;
+  s.biteWindow = 0;
+  s.splash = 1;
+  sfx.hook();
+  if (s.perfect) banner('PERFECT HOOK!<small>coin bonus armed</small>', 1300);
+  $('tension-wrap').hidden = false;
+  $('spots').style.visibility = 'hidden';
+  callout(`${species.name.toUpperCase()} · ${kg.toFixed(1)} kg<small>hold to reel — let go on the surge</small>`);
+}
+
+// ---------- the fight: read the tension, never mash ----------
+function updateFight(dt, t) {
+  const f = s.fight;
+  const pull = f.species.pull * (0.55 + f.kg / f.species.kg[1] * 0.75);
+  f.surgeIn -= dt;
+  if (f.surgeState === 'rest' && f.surgeIn <= 0) {
+    f.surgeState = 'telegraph';
+    f.surgeIn = 0.85;
+    sfx.surge();
+    callout(`${f.species.name.toUpperCase()} · ${f.kg.toFixed(1)} kg<small>it gathers itself… surge coming</small>`, true);
+  } else if (f.surgeState === 'telegraph' && f.surgeIn <= 0) {
+    f.surgeState = 'run';
+    f.surgeIn = 1.15;
+    s.splash = Math.max(s.splash, 0.55);
+    callout(`${f.species.name.toUpperCase()} · ${f.kg.toFixed(1)} kg<small>SURGE — LET GO!</small>`, true);
+  } else if (f.surgeState === 'run' && f.surgeIn <= 0) {
+    f.surgeState = 'rest';
+    f.surgeIn = (2.4 + Math.random() * 2.2) / f.species.surge;
+    callout(`${f.species.name.toUpperCase()} · ${f.kg.toFixed(1)} kg<small>hold to reel — let go on the surge</small>`);
   }
-  if (big) {
-    for (let i = 0; i < 10; i++) {
-      s.particles.push({
-        kind: 'spark', x: x + rand(-46, 46), y: WATER_Y - rand(6, 64),
-        vx: 0, vy: 0, r: rand(3.5, 7), age: 0, life: rand(0.4, 0.85),
-      });
+  const surging = f.surgeState === 'run';
+  if (s.holding) {
+    const inGreen = Math.abs(f.tension - 0.55) < greenHalf();
+    f.dist -= dt * (inGreen ? 0.16 : 0.085) * (1.25 - pull * 0.22);
+    f.tension += dt * pull * (surging ? 1.15 : 0.42);
+    f.slack = 0;
+    if (Math.random() < dt * 9) sfx.reel();
+  } else {
+    f.tension -= dt * 0.85;
+    f.dist += dt * (surging ? 0.13 : 0.028);
+    f.slack += dt;
+  }
+  f.tension = Math.max(0.04, f.tension);
+  // the fish swims its arc under the ice, closer as you win line
+  const targetX = HOLE_X + 90 + f.dist * 430;
+  const targetY = depthToY(0.7 + f.dist * Math.min(f.species.depth, spot().depthMax - 0.4));
+  f.x += (targetX - f.x) * Math.min(1, dt * 3.2);
+  f.y += (targetY - f.y) * Math.min(1, dt * 3.2) + Math.sin(t * 6.5) * dt * 26 * (surging ? 2 : 1);
+  updateTensionBar(f.tension);
+  if (f.tension >= snapPoint()) return loseFish('THE LINE SNAPPED', 'Ease off when it surges — or buy stronger line.');
+  if (f.dist > 1.12) return loseFish('IT SLIPPED THE HOOK', 'Too much slack. Keep the needle in the green.');
+  if (f.dist <= 0.02) return landFish();
+}
+function updateTensionBar(tension) {
+  const pct = Math.min(100, tension / 1.55 * 100);
+  $('tension-needle').style.left = pct + '%';
+  const green = $('tension-green');
+  green.style.left = ((0.55 - greenHalf()) / 1.55 * 100) + '%';
+  green.style.width = (greenHalf() * 2 / 1.55 * 100) + '%';
+}
+function loseFish(title, why) {
+  s.combo = 0;
+  sfx.snap();
+  banner(title + '<small>' + why + '</small>', 2400);
+  resetToIdle();
+  refreshHud();
+}
+function landFish() {
+  const f = s.fight;
+  s.combo += 1;
+  let coins = Math.round(f.kg * f.species.value * comboMult());
+  let bonusText = '';
+  if (s.perfect) { const b = Math.round(coins * 0.25); coins += b; bonusText += `Perfect hook +${b} · `; }
+  if (s.combo >= 2) bonusText += `Combo ×${s.combo} · `;
+  if (f.species.id === s.hunt.id && !s.huntDone) {
+    s.huntCaught += 1;
+    if (s.huntCaught >= s.hunt.quota) {
+      s.huntDone = true;
+      coins += s.hunt.bonus;
+      bonusText += `HUNT COMPLETE +${s.hunt.bonus} · `;
+    } else bonusText += `Hunt ${s.huntCaught}/${s.hunt.quota} · `;
+  }
+  s.coins += coins;
+  s.dayCoins += coins;
+  s.log.push({ name: f.species.name, kg: f.kg, coins });
+  s.phase = 'caught';
+  s.splash = 1;
+  sfx.splash();
+  sfx.landed();
+  $('tension-wrap').hidden = true;
+  callout('');
+  showCatchCard(f.species, f.kg, coins, bonusText.replace(/ · $/, ''));
+  s.fight = null;
+  refreshHud();
+}
+function showCatchCard(species, kg, coins, bonusText) {
+  $('catch-stars').textContent = starsFor(kg, species);
+  $('catch-name').textContent = species.name;
+  $('catch-meta').textContent = `${kg.toFixed(1)} kg · ${spot().name} · ${hour().name}`;
+  $('catch-value').textContent = `+${coins} coins`;
+  $('catch-bonus').textContent = bonusText;
+  $('catch-note').textContent = species.note;
+  const art = $('catch-art').getContext('2d');
+  art.clearRect(0, 0, 420, 152);
+  const glow = art.createRadialGradient(210, 76, 10, 210, 76, 200);
+  glow.addColorStop(0, 'rgba(120,240,200,0.35)');
+  glow.addColorStop(1, 'rgba(120,240,200,0)');
+  art.fillStyle = glow;
+  art.fillRect(0, 0, 420, 152);
+  art.save();
+  art.translate(212, 78);
+  art.rotate(-0.06);
+  drawFish(art, species.id, species.id === 'pike' || species.id === 'burbot' ? 372 : 330, { mouth: 0.5 });
+  art.restore();
+  $('catch-card').hidden = false;
+  $('spots').style.visibility = 'hidden';
+}
+function closeCatchCard() {
+  $('catch-card').hidden = true;
+  $('spots').style.visibility = '';
+  resetToIdle();
+}
+
+// ---------- the day ----------
+function endDay() {
+  if (s.phase === 'fight' || s.demo) return;
+  s.phase = 'dayend';
+  $('day-title').textContent = `Day ${s.day} — the ice ledger`;
+  const best = s.log.reduce((a, c) => (c.kg > (a?.kg || 0) ? c : a), null);
+  $('day-lines').innerHTML =
+    `${s.log.length} fish landed · <b>${s.dayCoins} coins</b> earned<br>` +
+    (best ? `Best: ${best.name}, ${best.kg.toFixed(1)} kg<br>` : 'The hole kept its secrets today.<br>') +
+    `Hunt ${s.hunt.name}: ${Math.min(s.huntCaught, s.hunt.quota)}/${s.hunt.quota}${s.huntDone ? ' — bonus paid' : ''}<br>` +
+    `Wallet: <b>${s.coins} coins</b>`;
+  $('day-card').hidden = false;
+}
+function startNextDay() {
+  $('day-card').hidden = true;
+  s.day += 1;
+  s.log = [];
+  s.dayCoins = 0;
+  s.combo = 0;
+  s.hunt = huntForDay(s.day);
+  s.huntCaught = 0;
+  s.huntDone = false;
+  s.weather = weatherForDay(s.day);
+  s.hourIdx = 0;
+  resetToIdle();
+  banner('DAY ' + s.day + '<small>hunt: ' + s.hunt.name + ' ×' + s.hunt.quota + ' · +' + s.hunt.bonus + '</small>', 2600);
+  refreshHud();
+}
+
+// ---------- waiting: shadow, nibbles, the bite ----------
+function updateWaiting(dt) {
+  if (s.biteWindow > 0) {
+    s.biteWindow -= dt;
+    if (s.biteWindow <= 0) {
+      banner('TOO SLOW<small>the shadow melts back into the dark</small>', 1600);
+      s.combo = 0;
+      scheduleBite();
+      refreshHud();
     }
-  }
-  sfx.splash(big);
-}
-
-function bubbles(x, y, n = 5) {
-  for (let i = 0; i < n; i++) {
-    s.particles.push({ kind: 'bubble', x: x + rand(-14, 14), y: y + rand(-6, 10),
-      vx: rand(-6, 6), vy: rand(-34, -16), r: rand(2, 5), age: 0, life: rand(0.8, 1.6) });
-  }
-}
-
-function syncHookY() { s.hookY = WATER_Y + 26 + s.hookDepth * (H - WATER_Y - 86); }
-function adjustDepth(dir) {
-  if (s.state !== 'waiting' && s.state !== 'idle') return;
-  s.hookDepth = Math.min(0.97, Math.max(0.1, s.hookDepth + dir * 0.09));
-  syncHookY();
-  if (s.state === 'waiting') {
-    // re-deal who is down there: the new band calls its own fish
-    s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), s.bobber.reach ?? 0.6, Math.random, s.hookDepth, s.hunt.done ? null : s.hunt.speciesId);
-    s.shadow = Math.max(0, s.shadow - 0.35);
-    s.message = `Hook ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)}`;
-    bubbles(s.bobber.x, s.hookY, 4);
-  }
-}
-
-// ---------- flow ----------
-function chooseSpot(id) {
-  const spot = spotById(id);
-  if (spot.needsRod && s.gearTier.rods < spot.needsRod) {
-    s.message = 'The Deep Drop needs the Carbon Rod — see the Tackle Shop (B)';
-    showPanel('shop'); refresh();
     return;
   }
-  if (s.state !== 'idle') { s.message = 'Reel in first, then move spots'; return; }
-  s.spot = spot;
-  s.message = `${spot.name}: ${spot.blurb}`;
-  stockAmbient(); refresh();
-}
-
-function buyGear(kind, tier) {
-  const item = GEAR[kind][tier];
-  if (!s.owned[kind].has(tier)) {
-    if (s.coins < item.price) return;
-    s.coins -= item.price;
-    s.owned[kind].add(tier);
-    sfx.coin();
-    banner(item.name, 'bought and equipped');
+  s.biteIn -= dt;
+  if (s.shadow) s.shadow.approach = Math.min(1, s.shadow.approach + dt / Math.max(1.2, s.biteIn + 1.2));
+  if (s.biteIn < 1.1 && Math.random() < dt * 2.4) { s.nibble = 0.22; sfx.nibble(); }
+  if (s.biteIn <= 0) {
+    s.biteWindow = 0.9;
+    s.splash = Math.max(s.splash, 0.45);
+    sfx.strike();
   }
-  s.gearTier[kind] = tier;
-  save(); refresh();
 }
 
-function refresh() { renderHud(s); renderLog(s); renderShop(s); }
-
-function startCharge() {
-  if (s.state !== 'idle') return;
-  s.state = 'charging';
-  s.power = 0; s.powerDir = 1;
-  s.message = '';
+// ---------- drawing the action ----------
+function drawJig(x, y, t) {
+  ctx.save();
+  ctx.translate(x, y + Math.sin(t * 2.6) * 4);
+  const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, 34);
+  glow.addColorStop(0, 'rgba(255,230,140,0.85)');
+  glow.addColorStop(1, 'rgba(255,230,140,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(-36, -36, 72, 72);
+  ctx.fillStyle = s.gear.jig >= 2 ? '#54ffb0' : s.gear.jig === 1 ? '#ffb02e' : '#c8d4d8';
+  ctx.beginPath(); ctx.ellipse(0, 0, 7, 15, 0.5, 0, 7); ctx.fill();
+  ctx.strokeStyle = '#e8f2f0';
+  ctx.lineWidth = 2.6;
+  ctx.beginPath(); ctx.arc(3, 16, 7, 0.4, 4.4); ctx.stroke();
+  ctx.restore();
 }
 
-function releaseCast() {
-  if (s.state !== 'charging') return;
-  const reach = s.power * rod().cast;
-  const targetX = Math.min(910, 400 + reach * 500);
-  s.state = 'casting';
-  s.castSwing = 1;
-  s.bobber = { x: 400, y: 150, fromX: 400, fromY: 150, toX: targetX, t: 0, reach };
-  sfx.cast();
+function drawLine(tip, target, tension) {
+  ctx.save();
+  ctx.strokeStyle = 'rgba(240,250,248,0.92)';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(tip.x, tip.y);
+  ctx.lineTo(HOLE_X, ICE_Y - 2);
+  if (target) {
+    const sag = (1 - Math.min(1, tension)) * 46;
+    ctx.quadraticCurveTo((HOLE_X + target.x) / 2, (ICE_Y + target.y) / 2 + sag, target.x, target.y);
+  }
+  ctx.stroke();
+  ctx.restore();
 }
 
-function landCast() {
-  const reach = s.bobber.reach;
-  s.state = 'waiting';
-  s.bobber.y = WATER_Y + 2;
-  s.hookDepth = Math.min(0.97, Math.max(0.12, s.spot.depth * (0.45 + reach * 0.62)));
-  syncHookY();
-  s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), reach, Math.random, s.hookDepth, s.hunt.done ? null : s.hunt.speciesId);
-  s.shadow = 0;
-  const eagerness = s.biteSpecies.activity[s.phaseIndex];
-  s.biteTimer = rand(2.4, 6.5) * (3.2 / Math.max(1, eagerness)) / s.tide.bite / s.weather.bite;
-  s.nibbleTimer = rand(0.9, 1.8);
-  splash(s.bobber.x);
-  s.message = `Hook at ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)} · ↑↓ to move it`;
+function fishLength(species, kg) {
+  const t = (kg - species.kg[0]) / (species.kg[1] - species.kg[0]);
+  return 210 + t * 330;
 }
 
-function startBite() {
-  s.state = 'bite';
-  s.biteTimer = 0.9;
-  s.bobber.y = WATER_Y + 13;
-  splash(s.bobber.x, true);
-  sfx.bite();
-  s.message = 'NOW! Press to hook it!';
-}
+function draw(t) {
+  drawLake(ctx, {
+    hour: hour().id, spot: spot().id, weather: s.weather.id,
+    sonarTier: s.gear.sonar, caughtToday: s.log.length, splash: s.splash,
+  }, t);
+  const tension = s.fight ? s.fight.tension : s.phase === 'charging' ? s.charge * 0.5 : 0.08;
+  const tip = drawFisher(ctx, Math.min(1, tension), s.fight ? 1 : 0.25);
+  const jigY = depthToY(s.jigDepth);
 
-function hookFish(perfect) {
-  if (perfect) s.perfects += 1;
-  const species = s.biteSpecies;
-  const kg = rollWeight(species);
-  s.hooked = {
-    species, kg, x: s.bobber.x, y: s.hookY, dir: -1,
-    size: Math.min(158, 52 + Math.sqrt(kg) * 17),
-    stamina: species.fight.stamina * (0.8 + kg / species.kg[1] * 0.5),
-    distance: Math.max(120, s.bobber.x - 336),
-  };
-  s.hooked.staminaMax = s.hooked.stamina;
-  s.state = 'fighting';
-  s.tension = perfect ? 0.34 : 0.5;
-  s.surging = false; s.telegraph = 0;
-  s.surgeClock = rand(2.0, 3.4) / species.fight.temper;
-  s.redClock = 0; s.slackClock = 0;
-  splash(s.bobber.x, true);
-  bubbles(s.hooked.x, s.hooked.y, 9);
-  sfx.hook();
-  const hunted = !s.hunt.done && species.id === s.hunt.speciesId;
-  banner(hunted ? '★ THE HUNTED ONE!' : perfect ? 'PERFECT HOOK!' : 'HOOKED!',
-    hunted ? `${species.name} — land it for the +${s.hunt.bonus} hunt bonus`
-      : `something ${kg > 6 ? 'heavy' : 'lively'} is on the line`, 1300);
-  s.message = 'Hold to reel — let go when it surges';
-}
-
-function loseFish(why) {
-  sfx[why === 'snap' ? 'snap' : 'escape']();
-  const comboLost = s.streak >= 2 ? ` · combo ×${s.streak} gone` : '';
-  banner(why === 'snap' ? 'LINE SNAPPED!' : 'IT SLIPPED THE HOOK',
-    (why === 'snap' ? 'ease off in the red — or buy a stronger line' : 'keep some tension on, always') + comboLost, 1900);
-  s.streak = 0;
-  endCast();
-}
-
-function landFish() {
-  const { species, kg } = s.hooked;
-  const value = catchValue(species, kg, s.streak) + (s.perfects > 1 ? s.perfects * 2 : 0);
-  const isNew = !s.seen.has(species.id);
-  s.seen.add(species.id);
-  s.streak += 1;
-  s.coins += value;
-  s.earnedToday += value;
-  let huntBonus = 0;
-  if (!s.hunt.done && species.id === s.hunt.speciesId) {
-    s.hunt.caught += 1;
-    if (s.hunt.caught >= s.hunt.need) {
-      s.hunt.done = true;
-      huntBonus = s.hunt.bonus;
-      s.coins += huntBonus;
-      s.earnedToday += huntBonus;
+  if (s.phase === 'waiting' && s.shadow) {
+    const sh = s.shadow;
+    const fromX = HOLE_X + sh.side * 460;
+    const x = fromX + (HOLE_X + sh.side * 96 - fromX) * sh.approach;
+    const y = jigY + Math.sin(t * 1.8) * 9 + (1 - sh.approach) * 30;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(-sh.side, 1);
+    ctx.rotate(Math.sin(t * 3.2) * 0.05);
+    drawFish(ctx, sh.species.id, fishLength(sh.species, sh.kg) * 0.92, { shadow: true });
+    ctx.restore();
+    if (s.gear.sonar >= 2 && !s.panel) {
+      ctx.save();
+      ctx.font = '900 24px system-ui, sans-serif';
+      ctx.fillStyle = 'rgba(170,255,220,0.95)';
+      ctx.textAlign = 'center';
+      ctx.fillText('SONAR: ' + sh.species.name + '?', x, y - 74);
+      ctx.restore();
     }
   }
-  const entry = {
-    name: species.name, kg, value, rarity: species.rarity, isNew,
-    spotName: s.spot.name, phaseName: s.phase.name,
-  };
-  s.log.push(entry);
-  if (!s.bestCatch || value > s.bestCatch.value) s.bestCatch = entry;
-  if (!s.quest.done && s.earnedToday >= s.quest.goal) {
-    s.quest.done = true;
-    s.coins += s.quest.bonus;
-    banner('TARGET MET!', `+${s.quest.bonus} bonus coins`, 2000);
-    sfx.coin();
-  }
-  splash(352, true);
-  sfx.catchJingle(species.rarity);
-  showCatchCard(species, kg, value, isNew, huntBonus);
-  s.state = 'caught';
-  s.hooked = null; s.bobber = null;
-  s.message = '';
-  save(); refresh();
-}
 
-function showCatchCard(species, kg, value, isNew, huntBonus = 0) {
-  document.getElementById('catch-rarity').textContent =
-    '★'.repeat(species.rarity) + '☆'.repeat(5 - species.rarity) + (isNew ? '  NEW SPECIES!' : '');
-  document.getElementById('catch-name').textContent = species.name;
-  document.getElementById('catch-meta').textContent =
-    `${kg.toFixed(1)} kg · ${s.spot.name} · ${s.phase.name}`;
-  document.getElementById('catch-value').textContent = `+${value} coins`;
-  const bits = [];
-  if (huntBonus) bits.push(`🎯 LEGENDARY HUNT COMPLETE +${huntBonus} bonus!`);
-  else if (!s.hunt.done && species.id === s.hunt.speciesId) bits.push(`🎯 Hunt progress ${s.hunt.caught}/${s.hunt.need}`);
-  if (s.streak >= 2) bits.push(`🔥 Combo ×${s.streak} · next catch pays ×${comboMult(s.streak).toFixed(1)}`);
-  document.getElementById('catch-bonus').textContent = bits.join('  ·  ');
-  document.getElementById('catch-card').classList.toggle('legendary', species.rarity >= 5);
-  document.getElementById('catch-note').textContent = species.note;
-  const art = document.getElementById('catch-art').getContext('2d');
-  art.clearRect(0, 0, 360, 170);
-  drawFish(art, species, 180, 86, Math.min(248, 116 + Math.sqrt(kg) * 26), 1, 0.6, 0);
-  document.getElementById('catch-card').hidden = false;
-}
-
-function endCast() {
-  s.state = 'idle';
-  s.hooked = null; s.bobber = null; s.biteSpecies = null;
-  s.tension = 0; s.surging = false;
-  s.message = 'Hold mouse or Space to charge your cast';
-  refresh();
-}
-
-function advancePhase() {
-  s.phaseIndex += 1;
-  s.phaseClock = 0;
-  if (s.phaseIndex >= PHASES.length) { endDay(); return; }
-  s.phase = PHASES[s.phaseIndex];
-  banner(`${s.phase.icon} ${s.phase.name}`, phaseHint(s.phase.id), 1700);
-  stockAmbient(); refresh();
-}
-
-function phaseHint(id) {
-  return { dawn: 'koi rise over the reef', noon: 'tuna hunt the deep',
-    dusk: 'everything feeds now', night: 'the moon eel glows below' }[id];
-}
-
-function endDay() {
-  s.state = 'dayend';
-  document.getElementById('day-title').textContent = `Day ${s.day} — the ledger`;
-  const rows = s.log.slice(-6).reverse().map((c) => `
-    <div class="log-row"><span><span class="what">${c.name}</span>
-    <span class="where">${c.kg.toFixed(1)} kg · ${c.spotName} · ${c.phaseName}</span></span>
-    <span class="worth">+${c.value} 🪙</span></div>`).join('');
-  document.getElementById('day-lines').innerHTML = rows +
-    `<div class="log-total" style="color:#40260a"><span>Earned</span><span>${s.earnedToday} 🪙</span></div>
-     <div class="log-total" style="color:#40260a"><span>🎯 Hunt: ${s.hunt.species.name}</span><span>${s.hunt.done ? `done ✓ +${s.hunt.bonus}` : `${s.hunt.caught}/${s.hunt.need} — it got away`}</span></div>
-     <div class="log-total" style="color:#40260a"><span>Wallet</span><span>${s.coins} 🪙</span></div>`;
-  document.getElementById('day-card').hidden = false;
-  refresh();
-}
-
-function startNextDay() {
-  document.getElementById('day-card').hidden = true;
-  s.day += 1;
-  s.tide = tideForDay(s.day); s.weather = weatherForDay(s.day); s.hunt = huntForDay(s.day);
-  s.perfects = 0;
-  s.phaseIndex = 0; s.phase = PHASES[0]; s.phaseClock = 0;
-  s.log = []; s.earnedToday = 0; s.streak = 0;
-  s.quest = { goal: 300 + (s.day - 1) * 150, bonus: 80 + (s.day - 1) * 40, done: false };
-  banner('◑ Dawn', `Day ${s.day} · ${s.weather.icon} ${s.weather.name} · 🎯 Hunt: ${s.hunt.species.name} +${s.hunt.bonus}`, 2400);
-  stockAmbient();
-  endCast();
-}
-
-// ---------- per-frame updates ----------
-function update(dt, t) {
-  for (const f of s.ambient) {
-    f.x += f.dir * f.speed * dt;
-    if (f.x > 1240) f.dir = -1;
-    if (f.x < 330) f.dir = 1;
-  }
-  s.particles = s.particles.filter((p) => (p.age += dt) < p.life);
-  for (const p of s.particles) {
-    if (p.kind === 'drop') { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 620 * dt; }
-    if (p.kind === 'bubble') { p.x += p.vx * dt; p.y += p.vy * dt; }
-  }
-  if (s.demo) return;
-  s.castSwing = Math.max(0, s.castSwing - dt * 2.6);
-
-  if (s.state !== 'dayend' && s.state !== 'caught') {
-    s.phaseClock += dt;
-    if (s.phaseClock > PHASE_SECONDS && s.state === 'idle') advancePhase();
-  }
-
-  if (s.state === 'charging') {
-    s.power += s.powerDir * dt * 1.05;
-    if (s.power > 1) { s.power = 1; s.powerDir = -1; }
-    if (s.power < 0) { s.power = 0; s.powerDir = 1; }
-  } else if (s.state === 'casting') {
-    const b = s.bobber;
-    b.t += dt / 0.72;
-    b.x = b.fromX + (b.toX - b.fromX) * b.t;
-    b.y = b.fromY + (WATER_Y - b.fromY) * b.t - Math.sin(b.t * Math.PI) * 120;
-    if (b.t >= 1) landCast();
-  } else if (s.state === 'waiting') {
-    s.bobber.y = WATER_Y + 2 + Math.sin(t * 2.4) * 2.4;
-    s.bobber.x = Math.min(940, Math.max(360, s.bobber.x + (s.tide.drift + s.weather.drift) * dt));
-    const affinity = s.biteSpecies
-      ? Math.exp(-Math.pow((s.biteSpecies.band - s.hookDepth) / 0.24, 2)) : 0.5;
-    s.shadow = Math.min(1, s.shadow + dt * (0.1 + affinity * 0.22) * s.tide.bite * s.weather.bite);
-    s.biteTimer -= dt * (0.55 + affinity * 0.9);
-    s.nibbleTimer -= dt;
-    if (s.nibbleTimer <= 0 && s.biteTimer > 0.7) {
-      s.nibbleTimer = rand(1.0, 2.2);
-      s.particles.push({ kind: 'ring', x: s.bobber.x, age: 0, life: 0.9 });
-      bubbles(s.bobber.x, s.hookY, 3);
-      sfx.nibble();
-      s.message = 'A nibble… not yet. Wait for the !';
+  if (s.phase === 'waiting' || s.phase === 'charging') {
+    const target = s.phase === 'waiting' ? { x: HOLE_X, y: jigY } : null;
+    drawLine(tip, target, 0.25);
+    if (target) {
+      drawJig(HOLE_X, jigY, t);
+      ctx.save();
+      ctx.font = '900 25px system-ui, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = 'rgba(0,30,40,0.9)';
+      ctx.shadowBlur = 8;
+      ctx.fillText(s.jigDepth.toFixed(1) + ' m', HOLE_X + 30, jigY + 8);
+      ctx.restore();
     }
-    if (s.biteTimer <= 0) startBite();
-  } else if (s.state === 'bite') {
-    s.biteTimer -= dt;
-    s.bobber.y = WATER_Y + 13 + Math.sin(t * 16) * 3;
-    if (s.biteTimer <= 0) {
-      banner('TOO SLOW', 'it felt the hook and left', 1400);
-      s.streak = 0;
-      endCast();
-    }
-  } else if (s.state === 'fighting') {
-    updateFight(dt, t);
-  }
-}
-
-function updateFight(dt, t) {
-  const f = s.hooked;
-  const fight = f.species.fight;
-  // surge rhythm: telegraph, then the run. Reading it is the whole game.
-  s.surgeClock -= dt;
-  if (!s.surging && s.telegraph <= 0 && s.surgeClock <= 0.5 && f.stamina > 0.4) {
-    s.telegraph = 0.5;
-    s.message = 'It gathers itself…';
-    splash(f.x);
-  }
-  if (s.telegraph > 0) {
-    s.telegraph -= dt;
-    if (s.telegraph <= 0) {
-      s.surging = true;
-      s.surgeClock = rand(0.9, 1.4);
-      sfx.surge();
-      splash(f.x, true);
-    }
-  } else if (s.surging) {
-    if (s.surgeClock <= 0) {
-      s.surging = false;
-      s.surgeClock = rand(2.2, 4.2) / fight.temper;
-      s.message = 'Now — reel!';
+    if (s.nibble > 0 || s.biteWindow > 0) {
+      const big = s.biteWindow > 0;
+      ctx.save();
+      ctx.font = `900 ${big ? 118 : 54}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.fillStyle = big ? '#ffd76b' : 'rgba(255,255,255,0.85)';
+      ctx.strokeStyle = 'rgba(60,30,0,0.9)';
+      ctx.lineWidth = big ? 10 : 6;
+      const y = ICE_Y - 64 + Math.sin(t * 14) * (big ? 5 : 2);
+      ctx.strokeText('!', HOLE_X + 118, y);
+      ctx.fillText('!', HOLE_X + 118, y);
+      ctx.restore();
     }
   }
-  const surgeLoad = s.surging ? fight.surge : 0.32;
-  if (s.holding) {
-    s.tension += dt * (0.34 + surgeLoad * 0.42) / line().tension;
-    const reelRate = 58 * rod().reel * (s.surging ? 0.25 : 1) * (1.12 - s.tension * 0.5);
-    f.distance -= reelRate * dt;
-    f.stamina -= dt * (s.tension > 0.16 && s.tension < 0.84 ? 1.25 : 0.55);
-    if (Math.random() < dt * 9) sfx.reelClick();
-    if (Math.random() < dt * 2.4) bubbles(f.x, f.y, 2);
-  } else {
-    s.tension -= dt * 0.85;
-    f.distance += dt * (s.surging ? 34 * fight.surge : 7);
-    f.stamina -= dt * 0.12;
-  }
-  s.tension = Math.max(0, Math.min(1.12, s.tension));
-  s.staminaFrac = Math.max(0, f.stamina / f.staminaMax);
-  if (s.tension > 0.92) {
-    s.redClock += dt;
-    if (s.redClock > 0.55) return loseFish('snap');
-  } else s.redClock = Math.max(0, s.redClock - dt * 2);
-  if (s.tension < 0.05 && !s.holding && f.stamina > f.staminaMax * 0.3) {
-    s.slackClock += dt;
-    if (s.slackClock > 2.4) return loseFish('escape');
-  } else s.slackClock = 0;
 
-  // the fish comes up as it comes in, and jumps when close and surging
-  f.x = 336 + f.distance;
-  const depthFrac = Math.min(1, f.distance / 520);
-  const cruiseY = WATER_Y + 46 + f.species.band * 250 * depthFrac;
-  f.y += (cruiseY - f.y) * dt * 1.6;
-  if (s.surging && f.distance < 190) {
-    f.y = WATER_Y - 34 - Math.sin(t * 7) * 16;
-    if (Math.random() < dt * 6) splash(f.x);
-  }
-  f.dir = s.surging ? 1 : -1;
-  if (f.distance <= 8 || (f.stamina <= 0 && f.distance < 150)) landFish();
-}
-
-// ---------- input ----------
-function press() {
-  wakeAudio();
-  if (s.demo) return;
-  s.holding = true;
-  if (s.state === 'idle') startCharge();
-  else if (s.state === 'bite') hookFish(s.biteTimer > 0.58);
-  else if (s.state === 'waiting') {
-    s.message = 'You lifted too soon — the shadow drifts away';
-    s.streak = 0;
-    endCast();
-  } else if (s.state === 'caught') dismissCatch();
-  else if (s.state === 'dayend') startNextDay();
-}
-
-function release() {
-  s.holding = false;
-  if (s.state === 'charging') releaseCast();
-}
-
-function dismissCatch() {
-  document.getElementById('catch-card').hidden = true;
-  endCast();
-}
-
-canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); press(); });
-window.addEventListener('pointerup', release);
-window.addEventListener('keydown', (e) => {
-  if (e.repeat) return;
-  if (e.code === 'Space') { e.preventDefault(); press(); }
-  else if (e.key >= '1' && e.key <= '3') chooseSpot(SPOTS[Number(e.key) - 1].id);
-  else if (e.key === 't' || e.key === 'T') { if (s.state === 'idle') advancePhase(); }
-  else if (e.key === 'b' || e.key === 'B') showPanel('shop');
-  else if (e.key === 'l' || e.key === 'L') showPanel('log');
-  else if (e.key === 'ArrowDown' || e.key === 's' || e.key === 'S') { e.preventDefault(); adjustDepth(1); }
-  else if (e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') { e.preventDefault(); adjustDepth(-1); }
-});
-window.addEventListener('keyup', (e) => { if (e.code === 'Space') release(); });
-document.getElementById('tab-log').addEventListener('click', () => showPanel('log'));
-document.getElementById('tab-shop').addEventListener('click', () => showPanel('shop'));
-document.getElementById('catch-ok').addEventListener('click', dismissCatch);
-document.getElementById('day-ok').addEventListener('click', startNextDay);
-
-// ---------- save ----------
-function save() {
-  if (s.demo) return;
-  try {
-    localStorage.setItem('duskpier', JSON.stringify({
-      coins: s.coins, day: s.day, seen: [...s.seen],
-      gearTier: s.gearTier,
-      owned: { rods: [...s.owned.rods], lines: [...s.owned.lines], lures: [...s.owned.lures] },
-    }));
-  } catch { /* private mode: the day still fishes fine */ }
-}
-
-function load() {
-  try {
-    const raw = localStorage.getItem('duskpier');
-    if (!raw) return;
-    const data = JSON.parse(raw);
-    s.coins = data.coins ?? s.coins;
-    s.day = data.day ?? 1;
-    s.seen = new Set(data.seen || []);
-    s.gearTier = data.gearTier || s.gearTier;
-    for (const kind of ['rods', 'lines', 'lures']) {
-      s.owned[kind] = new Set(data.owned?.[kind] || [0]);
+  if (s.phase === 'fight' && s.fight) {
+    const f = s.fight;
+    const len = fishLength(f.species, f.kg);
+    const thrash = Math.sin(t * 7.5) * 0.10 * (f.surgeState === 'run' ? 1.8 : 1);
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    ctx.scale(-1, 1);                       // head back toward the hole
+    ctx.rotate(0.38 + thrash);
+    drawFish(ctx, f.species.id, len, { mouth: 0.85 });
+    ctx.restore();
+    // mouth position after flip+rotate, for the taut line
+    s.mouthPos = { x: f.x - Math.cos(0.38 + thrash) * len * 0.50, y: f.y + Math.sin(0.38 + thrash) * len * 0.50 };
+    drawLine(tip, s.mouthPos, Math.min(1, f.tension));
+    // spray where the line cuts the hole
+    if (f.tension > 0.75) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(225,250,255,0.85)';
+      ctx.lineWidth = 3;
+      for (let i = 0; i < 6; i++) {
+        const a = -Math.PI * (0.2 + i * 0.12);
+        ctx.beginPath();
+        ctx.moveTo(HOLE_X, ICE_Y - 4);
+        ctx.lineTo(HOLE_X + Math.cos(a) * 44, ICE_Y - 4 + Math.sin(a) * 44);
+        ctx.stroke();
+      }
+      ctx.restore();
     }
-    s.quest = { goal: 300 + (s.day - 1) * 150, bonus: 80 + (s.day - 1) * 40, done: false };
-    s.tide = tideForDay(s.day); s.weather = weatherForDay(s.day); s.hunt = huntForDay(s.day);
-  } catch { /* a fresh pier */ }
-}
-
-// ---------- staged scenes for screenshots (?shot=cover|bite|catch|shop) ----------
-// Each stages a real moment with the game's own state and renderer.
-function stageShot(name) {
-  s.demo = true;
-  const seedLog = [
-    { name: 'Mackerel', kg: 1.1, value: 16, rarity: 1, isNew: false, spotName: 'Sunny Pier', phaseName: 'Dawn' },
-    { name: 'Red Snapper', kg: 3.4, value: 44, rarity: 2, isNew: false, spotName: 'Coral Reef', phaseName: 'Noon' },
-    { name: 'Reef Grouper', kg: 7.8, value: 71, rarity: 3, isNew: true, spotName: 'Coral Reef', phaseName: 'Dusk' },
-    { name: 'Bluefin Tuna', kg: 14.2, value: 132, rarity: 4, isNew: false, spotName: 'The Deep Drop', phaseName: 'Dusk' },
-  ];
-  s.log = seedLog;
-  s.seen = new Set(['anchovy', 'mackerel', 'snapper', 'grouper', 'mahi', 'tuna']);
-  s.bestCatch = seedLog[3];
-  s.earnedToday = 263;
-  s.coins = 618;
-  s.streak = 4; s.tide = tideForDay(1); s.perfects = 2;
-  const setHunt = (id, caught, done = false) => {
-    const base = { koi: [1, 300], eel: [1, 300], tuna: [2, 350], mahi: [2, 220], chest: [1, 400] }[id];
-    s.hunt = { speciesId: id, need: base[0], bonus: base[1], species: speciesById(id), caught, done };
-  };
-  if (name === 'cover') {
-    // dusk, windy, a big mahi leaping at the surface mid-fight, combo live
-    s.phaseIndex = 2; s.phase = PHASES[2];
-    s.spot = spotById('reef');
-    s.weather = WEATHER[1]; // windy
-    setHunt('tuna', 1);
-    s.gearTier = { rods: 1, lines: 1, lures: 1 };
-    s.owned = { rods: new Set([0, 1]), lines: new Set([0, 1]), lures: new Set([0, 1]) };
-    const mahi = speciesById('mahi');
-    s.state = 'fighting';
-    s.hooked = { species: mahi, kg: 7.9, x: 664, y: 336, dir: -1, size: 152,
-      stamina: 3.1, staminaMax: 7.5, distance: 328 };
-    s.tension = 0.68; s.staminaFrac = 0.41; s.surging = false; s.hookDepth = 0.32;
-    s.holding = true;
-    s.message = 'Mahi-mahi on! Hold to reel — let go when it surges';
-    stockAmbient();
-    splash(664, true); splash(612); bubbles(664, 380, 8);
-    showPanel('log');
-  } else if (name === 'bite') {
-    // dawn drizzle: the hunted Golden Koi closes on the hook, ! up
-    s.phaseIndex = 0; s.phase = PHASES[0];
-    s.spot = spotById('reef');
-    s.weather = WEATHER[2]; // drizzle
-    setHunt('koi', 0);
-    s.streak = 2;
-    s.state = 'bite';
-    s.bobber = { x: 632, y: WATER_Y + 13 };
-    s.hookY = WATER_Y + 168;
-    s.hookDepth = 0.45; s.shadow = 0.95; s.biteSpecies = speciesById('koi');
-    s.message = 'NOW! Press to hook it!';
-    stockAmbient();
-    splash(632, true); bubbles(632, s.hookY, 6);
-    showPanel('log');
-  } else if (name === 'catch') {
-    // the legendary lands: Golden Koi, new species, hunt complete, combo ×5
-    s.phaseIndex = 0; s.phase = PHASES[0];
-    s.spot = spotById('reef');
-    s.weather = WEATHER[0]; // clear
-    setHunt('koi', 1, true);
-    s.gearTier = { rods: 1, lines: 1, lures: 3 };
-    s.owned = { rods: new Set([0, 1]), lines: new Set([0, 1]), lures: new Set([0, 3]) };
-    s.log = [...seedLog,
-      { name: 'Golden Koi', kg: 3.1, value: 312, rarity: 5, isNew: true, spotName: 'Coral Reef', phaseName: 'Dawn' }];
-    s.seen.add('koi');
-    s.earnedToday = 875; s.coins = 1230; s.quest.done = true; s.streak = 5;
-    s.bestCatch = s.log[s.log.length - 1];
-    s.state = 'caught';
-    s.message = '';
-    stockAmbient();
-    showCatchCard(speciesById('koi'), 3.1, 312, true, 300);
-    showPanel('log');
-  } else if (name === 'shop') {
-    // night over the deep: shop open, Moon Eel hunted, its glow below
-    s.phaseIndex = 3; s.phase = PHASES[3];
-    s.spot = spotById('deep');
-    s.weather = WEATHER[0]; // clear
-    setHunt('eel', 0);
-    s.streak = 0;
-    s.coins = 640;
-    s.gearTier = { rods: 1, lines: 0, lures: 3 };
-    s.owned = { rods: new Set([0, 1]), lines: new Set([0]), lures: new Set([0, 3]) };
-    s.state = 'waiting';
-    s.bobber = { x: 640, y: WATER_Y + 2 };
-    s.hookY = WATER_Y + 286;
-    s.hookDepth = 0.88; s.shadow = 0.8; s.biteSpecies = speciesById('eel');
-    s.message = 'Night over The Deep Drop — glow worm down';
-    stockAmbient();
-    bubbles(640, s.hookY, 7);
-    showPanel('shop');
   }
-  refresh();
+
+  if (s.phase === 'idle') drawLine(tip, { x: HOLE_X, y: ICE_Y + 16 }, 0.1);
+  if (s.phase === 'charging') {
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,26,40,0.8)';
+    ctx.fillRect(HOLE_X - 110, ICE_Y - 128, 220, 30);
+    ctx.fillStyle = '#54ffb0';
+    ctx.fillRect(HOLE_X - 104, ICE_Y - 122, 208 * s.charge, 18);
+    ctx.font = '900 19px system-ui, sans-serif';
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.fillText('DEPTH ' + (0.8 + s.charge * (spot().depthMax - 0.8)).toFixed(1) + ' m', HOLE_X, ICE_Y - 140);
+    ctx.restore();
+  }
 }
 
-// ---------- boot ----------
-const shot = new URLSearchParams(location.search).get('shot');
-if (shot) stageShot(shot);
-else { load(); stockAmbient(); refresh(); }
-
+// ---------- main loop ----------
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
-  update(dt, now / 1000);
-  drawScene(ctx, s, now / 1000);
+  const t = s.demo ? 12.5 : now / 1000;
+  if (!s.demo) {
+    if (s.phase === 'charging') s.charge = Math.min(1, s.charge + dt * 0.75);
+    if (s.phase === 'waiting') updateWaiting(dt);
+    if (s.phase === 'fight') updateFight(dt, t);
+    s.splash = Math.max(0, s.splash - dt * 1.6);
+    if (s.nibble > 0) s.nibble -= dt;
+  }
+  draw(t);
   requestAnimationFrame(frame);
 }
+
+// ---------- input ----------
+canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); pressDown(); });
+window.addEventListener('pointerup', pressUp);
+window.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'Space') { e.preventDefault(); pressDown(); }
+  else if (e.key === '1' || e.key === '2' || e.key === '3') chooseSpot(Number(e.key) - 1);
+  else if (e.key === 't' || e.key === 'T') cycleHour();
+  else if (e.key === 'b' || e.key === 'B') openPanel(s.panel === 'shop' ? null : 'shop');
+  else if (e.key === 'l' || e.key === 'L') openPanel(s.panel === 'log' ? null : 'log');
+  else if (e.key === 'n' || e.key === 'N') endDay();
+  else if (e.key === 'ArrowUp' && s.phase === 'waiting') { s.jigDepth = Math.max(0.7, s.jigDepth - 0.3); scheduleBite(); }
+  else if (e.key === 'ArrowDown' && s.phase === 'waiting') { s.jigDepth = Math.min(spot().depthMax, s.jigDepth + 0.3); scheduleBite(); }
+});
+window.addEventListener('keyup', (e) => { if (e.code === 'Space') pressUp(); });
+$('tab-log').addEventListener('click', () => openPanel('log'));
+$('tab-shop').addEventListener('click', () => openPanel('shop'));
+$('tab-close').addEventListener('click', () => openPanel(null));
+$('catch-ok').addEventListener('click', closeCatchCard);
+$('day-ok').addEventListener('click', startNextDay);
+
+// ---------- staged scenes for screenshots (?shot=cover|bite|catch|shop) ----------
+// Real game states, frozen: the same renderer, the same HUD, a moment
+// chosen so the contact sheet reads at a glance.
+function stageShot(name) {
+  s.demo = true;
+  s.day = 3;
+  s.coins = 612;
+  s.dayCoins = 486;
+  s.log = [
+    { name: 'Yellow Perch', kg: 0.8, coins: 24 },
+    { name: 'Lake Whitefish', kg: 1.9, coins: 63 },
+    { name: 'Arctic Char', kg: 3.1, coins: 151 },
+    { name: 'Yellow Perch', kg: 1.0, coins: 30 },
+    { name: 'Lake Trout', kg: 4.6, coins: 218 },
+  ];
+  s.gear = { rod: 1, line: 1, jig: 1, sonar: 2 };
+  s.hunt = { id: 'pike', name: 'Northern Pike', quota: 2, bonus: 300 };
+  s.huntCaught = 1;
+  s.weather = { id: 'still', name: 'Still −18°C', bite: 1 };
+  if (name === 'cover') {
+    s.hourIdx = 2; s.spotIdx = 0; s.combo = 3;
+    s.phase = 'fight';
+    const pike = SPECIES.find((x) => x.id === 'pike');
+    s.fight = { species: pike, kg: 9.4, dist: 0.42, tension: 1.08,
+                surgeState: 'run', surgeIn: 1, slack: 0, x: 872, y: depthToY(2.5) };
+    s.splash = 1;
+    $('tension-wrap').hidden = false;
+    $('spots').style.visibility = 'hidden';
+    updateTensionBar(1.08);
+    callout('NORTHERN PIKE · 9.4 kg<small>SURGE — LET GO! · combo ×3 · hunt 1/2</small>', true);
+  } else if (name === 'bite') {
+    s.hourIdx = 0; s.spotIdx = 1; s.combo = 2;
+    s.phase = 'waiting';
+    s.jigDepth = 3.4;
+    const char = SPECIES.find((x) => x.id === 'char');
+    s.shadow = { species: char, kg: 3.8, approach: 0.94, side: 1 };
+    s.biteWindow = 0.8;
+    s.splash = 0.6;
+    banner('STRIKE NOW!<small>arctic char on the sonar · 3.4 m</small>');
+    callout('Sunken Timber · Polar Dawn<small>read the shadow, strike on the !</small>');
+  } else if (name === 'catch') {
+    s.hourIdx = 2; s.spotIdx = 1; s.combo = 3;
+    s.log.push({ name: 'Arctic Char', kg: 3.8, coins: 234 });
+    s.dayCoins = 720;
+    s.phase = 'caught';
+    s.splash = 0.8;
+    const char = SPECIES.find((x) => x.id === 'char');
+    showCatchCard(char, 3.8, 234, 'Combo ×3 · Perfect hook · Day 3: 6 fish · 720 coins');
+  } else if (name === 'shop') {
+    s.hourIdx = 2; s.spotIdx = 2; s.combo = 0;
+    s.phase = 'waiting';
+    s.jigDepth = 5.6;
+    const sturgeon = SPECIES.find((x) => x.id === 'sturgeon');
+    s.shadow = { species: sturgeon, kg: 16.5, approach: 0.55, side: -1 };
+    openPanel('shop');
+    callout('Today: 5 fish · 486 coins<small>the deep trench · aurora night · gear changes the cast</small>');
+  }
+  refreshHud();
+}
+
+buildSpotButtons();
+refreshHud();
+const shot = new URLSearchParams(location.search).get('shot');
+if (shot) stageShot(shot);
+else banner('THE AURORA HOLE<small>hold &amp; release to drop the jig</small>', 3200);
 requestAnimationFrame(frame);

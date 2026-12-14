@@ -1,4 +1,4 @@
-// Duskpier — hand-in program (Node 22, standard library only).
+// The Aurora Hole — hand-in program (Node 22, standard library only).
 //
 // The game itself is this directory's game/ folder: plain static files a
 // desktop browser loads offline (game/index.html plus its ES modules, no
