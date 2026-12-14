@@ -1,7 +1,8 @@
-// panels.js — the two side panels: the catch log (what the day was worth)
-// and the tackle shop (gear that changes the cast). DOM, rebuilt on change.
+// panels.js — the two side panels: the catch log (what the day was worth,
+// plus today's Legendary Hunt tracker) and the tackle shop. DOM, rebuilt
+// on change.
 
-import { GEAR, PHASES, SPECIES } from './data.js';
+import { GEAR, PHASES, SPECIES, comboMult, huntHint } from './data.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,12 +17,19 @@ export function renderHud(s) {
   $('hud-day').textContent = `Day ${s.day}`;
   $('hud-clock').textContent = `${s.phase.icon} ${s.phase.name}`;
   $('hud-coins').textContent = `🪙 ${s.coins}`;
-  $('hud-catches').textContent = `🐟 ${s.log.length} caught`;
-  if ($('hud-tide') && s.tide) $('hud-tide').textContent = `${s.tide.icon} ${s.tide.name}`;
-  const quest = s.quest;
-  $('hud-quest').textContent = quest.done
-    ? `Target met ✓ +${quest.bonus} bonus`
-    : `Target: earn ${quest.goal} today (${s.earnedToday}/${quest.goal})`;
+  if ($('hud-weather') && s.weather) {
+    $('hud-weather').textContent = `${s.weather.icon} ${s.weather.name}`;
+    $('hud-weather').title = `${s.weather.hint}; ${s.tide.hint}`;
+  }
+  if ($('hud-hunt') && s.hunt) {
+    $('hud-hunt').textContent = s.hunt.done
+      ? `🎯 Hunt done ✓ +${s.hunt.bonus}`
+      : `🎯 ${s.hunt.species.name} ${s.hunt.caught}/${s.hunt.need} · +${s.hunt.bonus}`;
+  }
+  if ($('hud-combo')) {
+    $('hud-combo').hidden = s.streak < 2;
+    $('hud-combo').textContent = `🔥 ×${s.streak} · pays ×${comboMult(s.streak).toFixed(1)}`;
+  }
   const spots = $('spots');
   spots.innerHTML = '';
   for (const spot of s.spots) {
@@ -36,9 +44,22 @@ export function renderHud(s) {
   }
 }
 
+function huntBox(s) {
+  if (!s.hunt) return '';
+  const h = s.hunt;
+  const pips = Array.from({ length: h.need }, (_, i) =>
+    `<span class="pip${i < h.caught ? ' on' : ''}">${i < h.caught ? '★' : '☆'}</span>`).join('');
+  return `<div class="hunt-box${h.done ? ' done' : ''}">
+    <div class="hunt-head"><span>🎯 LEGENDARY HUNT</span><span class="hunt-bonus">+${h.bonus} 🪙</span></div>
+    <div class="hunt-target">${'★'.repeat(h.species.rarity)} ${h.species.name} <span class="hunt-pips">${pips}</span></div>
+    <div class="hunt-hint">${h.done ? 'Hunt complete — bonus paid. Legend status: earned.'
+      : `Land ${h.need} today · ${huntHint(h)}. It bites more often while hunted.`}</div>
+  </div>`;
+}
+
 export function renderLog(s) {
   const el = $('panel-log');
-  const rows = [...s.log].slice(-5).reverse().map((c) => `
+  const rows = [...s.log].slice(-3).reverse().map((c) => `
     <div class="log-row">
       <span><span class="what">${'★'.repeat(c.rarity)} ${c.name}</span>
       <span class="where">${c.kg.toFixed(1)} kg · ${c.spotName} · ${c.phaseName}${c.isNew ? ' · NEW!' : ''}</span></span>
@@ -49,14 +70,16 @@ export function renderLog(s) {
        <span class="where">${s.bestCatch.name} · ${s.bestCatch.kg.toFixed(1)} kg</span></span>
        <span class="worth">${s.bestCatch.value} 🪙</span></div>` : '';
   el.innerHTML = `
+    ${huntBox(s)}
     <p class="panel-title">Today's ledger — Day ${s.day}</p>
     ${rows || '<p class="log-empty">Nothing yet. Hold to charge a cast, release to throw, and watch the bobber. Dawn and dusk bite best; the reef pays better than the pier.</p>'}
     <div class="log-total"><span>Earned today</span><span>${s.earnedToday} 🪙</span></div>
-    <div class="log-total"><span>Species found</span><span>${s.seen.size} / 10</span></div>
+    <div class="log-total sub"><span>Target ${s.quest.goal}${s.quest.done ? ' ✓' : ''}</span><span>${s.quest.done ? `+${s.quest.bonus} paid` : `${s.earnedToday}/${s.quest.goal}`}</span></div>
+    <div class="log-total sub"><span>Species found</span><span>${s.seen.size} / 10</span></div>
     ${best}
     <div class="collection">${SPECIES.map((sp) =>
       `<span class="${s.seen.has(sp.id) ? 'found' : ''}" title="${s.seen.has(sp.id) ? sp.name : 'not yet caught'}">${sp.shape === 'boot' ? '🥾' : sp.shape === 'chest' ? '🧰' : sp.rarity >= 5 ? '✨' : '🐟'}</span>`).join('')}</div>
-    <p class="panel-foot">↑ ↓ while waiting fishes a depth band — species bite hardest at home depth. Tide: ${s.tide ? s.tide.hint : ''}.</p>`;
+    <p class="panel-foot">${s.weather ? `${s.weather.icon} ${s.weather.name}: ${s.weather.hint}. ` : ''}↑ ↓ fishes a depth band — species bite hardest at home depth.</p>`;
 }
 
 export function renderShop(s) {
@@ -76,22 +99,14 @@ export function renderShop(s) {
       </div>`;
     }).join('');
   el.innerHTML = `
-    <p class="panel-title">Tackle shop — you have ${s.coins} 🪙</p>
+    ${huntBox(s)}
+    <p class="panel-title">Tackle shop — ${s.coins} 🪙</p>
     ${group('Rods — cast farther, reel faster', 'rods')}
     ${group('Lines — survive a surge', 'lines')}
     ${group('Lures — choose your fish', 'lures')}`;
   el.querySelectorAll('.buy-btn').forEach((btn) => {
     btn.addEventListener('click', () => s.onBuy(btn.dataset.kind, Number(btn.dataset.tier)));
   });
-}
-
-function phaseTip(phaseId) {
-  return {
-    dawn: 'the Golden Koi only rises at dawn, over the reef.',
-    noon: 'tuna and mahi hunt the deep water at noon.',
-    dusk: 'everything feeds at dusk — the richest hour.',
-    night: 'the Moon Eel glows in the deep. Bring a Glow Worm.',
-  }[phaseId] || '';
 }
 
 export function banner(main, sub = '', ms = 1600) {

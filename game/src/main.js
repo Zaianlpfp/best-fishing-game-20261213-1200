@@ -2,7 +2,7 @@
 // count the catch, spend it on tackle, and do it again at a better hour.
 // Spots and phases change what bites; gear changes what you can land.
 
-import { PHASES, SPOTS, GEAR, SPECIES, rollBite, rollWeight, catchValue, speciesById, spotById, tideForDay, depthBandName } from './data.js';
+import { PHASES, SPOTS, GEAR, SPECIES, WEATHER, rollBite, rollWeight, catchValue, comboMult, speciesById, spotById, tideForDay, weatherForDay, huntForDay, depthBandName } from './data.js';
 import { drawScene, WATER_Y, H } from './scene.js';
 import { drawFish } from './fish-art.js';
 import { renderHud, renderLog, renderShop, showPanel, banner } from './panels.js';
@@ -24,7 +24,8 @@ const s = {
   hooked: null, tension: 0, surging: false, telegraph: 0, surgeClock: 3,
   redClock: 0, slackClock: 0, staminaFrac: 1, streak: 0,
   ambient: [], particles: [], message: 'Hold mouse or Space to charge your cast',
-  holding: false, demo: false, tide: tideForDay(1), hookDepth: 0.5, shadow: 0, perfects: 0,
+  holding: false, demo: false, tide: tideForDay(1), weather: weatherForDay(1), hunt: huntForDay(1),
+  hookDepth: 0.5, shadow: 0, perfects: 0,
   onSpot: (id) => chooseSpot(id),
   onBuy: (kind, tier) => buyGear(kind, tier),
 };
@@ -59,6 +60,14 @@ function splash(x, big = false) {
       r: rand(1.6, 3.6), age: 0, life: rand(0.45, 0.8),
     });
   }
+  if (big) {
+    for (let i = 0; i < 10; i++) {
+      s.particles.push({
+        kind: 'spark', x: x + rand(-46, 46), y: WATER_Y - rand(6, 64),
+        vx: 0, vy: 0, r: rand(3.5, 7), age: 0, life: rand(0.4, 0.85),
+      });
+    }
+  }
   sfx.splash(big);
 }
 
@@ -76,7 +85,7 @@ function adjustDepth(dir) {
   syncHookY();
   if (s.state === 'waiting') {
     // re-deal who is down there: the new band calls its own fish
-    s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), s.bobber.reach ?? 0.6, Math.random, s.hookDepth);
+    s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), s.bobber.reach ?? 0.6, Math.random, s.hookDepth, s.hunt.done ? null : s.hunt.speciesId);
     s.shadow = Math.max(0, s.shadow - 0.35);
     s.message = `Hook ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)}`;
     bubbles(s.bobber.x, s.hookY, 4);
@@ -135,10 +144,10 @@ function landCast() {
   s.bobber.y = WATER_Y + 2;
   s.hookDepth = Math.min(0.97, Math.max(0.12, s.spot.depth * (0.45 + reach * 0.62)));
   syncHookY();
-  s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), reach, Math.random, s.hookDepth);
+  s.biteSpecies = rollBite(s.spot.id, s.phaseIndex, lure(), reach, Math.random, s.hookDepth, s.hunt.done ? null : s.hunt.speciesId);
   s.shadow = 0;
   const eagerness = s.biteSpecies.activity[s.phaseIndex];
-  s.biteTimer = rand(2.4, 6.5) * (3.2 / Math.max(1, eagerness)) / s.tide.bite;
+  s.biteTimer = rand(2.4, 6.5) * (3.2 / Math.max(1, eagerness)) / s.tide.bite / s.weather.bite;
   s.nibbleTimer = rand(0.9, 1.8);
   splash(s.bobber.x);
   s.message = `Hook at ${(s.hookDepth * 14).toFixed(1)} m — ${depthBandName(s.hookDepth)} · ↑↓ to move it`;
@@ -172,14 +181,18 @@ function hookFish(perfect) {
   splash(s.bobber.x, true);
   bubbles(s.hooked.x, s.hooked.y, 9);
   sfx.hook();
-  banner(perfect ? 'PERFECT HOOK!' : 'HOOKED!', `something ${kg > 6 ? 'heavy' : 'lively'} is on the line`, 1100);
+  const hunted = !s.hunt.done && species.id === s.hunt.speciesId;
+  banner(hunted ? '★ THE HUNTED ONE!' : perfect ? 'PERFECT HOOK!' : 'HOOKED!',
+    hunted ? `${species.name} — land it for the +${s.hunt.bonus} hunt bonus`
+      : `something ${kg > 6 ? 'heavy' : 'lively'} is on the line`, 1300);
   s.message = 'Hold to reel — let go when it surges';
 }
 
 function loseFish(why) {
   sfx[why === 'snap' ? 'snap' : 'escape']();
+  const comboLost = s.streak >= 2 ? ` · combo ×${s.streak} gone` : '';
   banner(why === 'snap' ? 'LINE SNAPPED!' : 'IT SLIPPED THE HOOK',
-    why === 'snap' ? 'ease off in the red — or buy a stronger line' : 'keep some tension on, always', 1900);
+    (why === 'snap' ? 'ease off in the red — or buy a stronger line' : 'keep some tension on, always') + comboLost, 1900);
   s.streak = 0;
   endCast();
 }
@@ -192,6 +205,16 @@ function landFish() {
   s.streak += 1;
   s.coins += value;
   s.earnedToday += value;
+  let huntBonus = 0;
+  if (!s.hunt.done && species.id === s.hunt.speciesId) {
+    s.hunt.caught += 1;
+    if (s.hunt.caught >= s.hunt.need) {
+      s.hunt.done = true;
+      huntBonus = s.hunt.bonus;
+      s.coins += huntBonus;
+      s.earnedToday += huntBonus;
+    }
+  }
   const entry = {
     name: species.name, kg, value, rarity: species.rarity, isNew,
     spotName: s.spot.name, phaseName: s.phase.name,
@@ -206,24 +229,30 @@ function landFish() {
   }
   splash(352, true);
   sfx.catchJingle(species.rarity);
-  showCatchCard(species, kg, value, isNew);
+  showCatchCard(species, kg, value, isNew, huntBonus);
   s.state = 'caught';
   s.hooked = null; s.bobber = null;
   s.message = '';
   save(); refresh();
 }
 
-function showCatchCard(species, kg, value, isNew) {
+function showCatchCard(species, kg, value, isNew, huntBonus = 0) {
   document.getElementById('catch-rarity').textContent =
     '★'.repeat(species.rarity) + '☆'.repeat(5 - species.rarity) + (isNew ? '  NEW SPECIES!' : '');
   document.getElementById('catch-name').textContent = species.name;
   document.getElementById('catch-meta').textContent =
-    `${kg.toFixed(1)} kg · ${s.spot.name} · ${s.phase.name}` + (s.streak > 1 ? ` · streak ×${s.streak}` : '');
+    `${kg.toFixed(1)} kg · ${s.spot.name} · ${s.phase.name}`;
   document.getElementById('catch-value').textContent = `+${value} coins`;
+  const bits = [];
+  if (huntBonus) bits.push(`🎯 LEGENDARY HUNT COMPLETE +${huntBonus} bonus!`);
+  else if (!s.hunt.done && species.id === s.hunt.speciesId) bits.push(`🎯 Hunt progress ${s.hunt.caught}/${s.hunt.need}`);
+  if (s.streak >= 2) bits.push(`🔥 Combo ×${s.streak} · next catch pays ×${comboMult(s.streak).toFixed(1)}`);
+  document.getElementById('catch-bonus').textContent = bits.join('  ·  ');
+  document.getElementById('catch-card').classList.toggle('legendary', species.rarity >= 5);
   document.getElementById('catch-note').textContent = species.note;
   const art = document.getElementById('catch-art').getContext('2d');
   art.clearRect(0, 0, 360, 170);
-  drawFish(art, species, 180, 88, Math.min(210, 90 + Math.sqrt(kg) * 22), 1, 0.6, 0);
+  drawFish(art, species, 180, 86, Math.min(248, 116 + Math.sqrt(kg) * 26), 1, 0.6, 0);
   document.getElementById('catch-card').hidden = false;
 }
 
@@ -258,6 +287,7 @@ function endDay() {
     <span class="worth">+${c.value} 🪙</span></div>`).join('');
   document.getElementById('day-lines').innerHTML = rows +
     `<div class="log-total" style="color:#40260a"><span>Earned</span><span>${s.earnedToday} 🪙</span></div>
+     <div class="log-total" style="color:#40260a"><span>🎯 Hunt: ${s.hunt.species.name}</span><span>${s.hunt.done ? `done ✓ +${s.hunt.bonus}` : `${s.hunt.caught}/${s.hunt.need} — it got away`}</span></div>
      <div class="log-total" style="color:#40260a"><span>Wallet</span><span>${s.coins} 🪙</span></div>`;
   document.getElementById('day-card').hidden = false;
   refresh();
@@ -266,11 +296,12 @@ function endDay() {
 function startNextDay() {
   document.getElementById('day-card').hidden = true;
   s.day += 1;
-  s.tide = tideForDay(s.day); s.perfects = 0;
+  s.tide = tideForDay(s.day); s.weather = weatherForDay(s.day); s.hunt = huntForDay(s.day);
+  s.perfects = 0;
   s.phaseIndex = 0; s.phase = PHASES[0]; s.phaseClock = 0;
   s.log = []; s.earnedToday = 0; s.streak = 0;
   s.quest = { goal: 300 + (s.day - 1) * 150, bonus: 80 + (s.day - 1) * 40, done: false };
-  banner('◑ Dawn', `Day ${s.day} · ${s.tide.icon} ${s.tide.name} — ${s.tide.hint}`, 2100);
+  banner('◑ Dawn', `Day ${s.day} · ${s.weather.icon} ${s.weather.name} · 🎯 Hunt: ${s.hunt.species.name} +${s.hunt.bonus}`, 2400);
   stockAmbient();
   endCast();
 }
@@ -307,10 +338,10 @@ function update(dt, t) {
     if (b.t >= 1) landCast();
   } else if (s.state === 'waiting') {
     s.bobber.y = WATER_Y + 2 + Math.sin(t * 2.4) * 2.4;
-    s.bobber.x = Math.min(940, Math.max(360, s.bobber.x + s.tide.drift * dt));
+    s.bobber.x = Math.min(940, Math.max(360, s.bobber.x + (s.tide.drift + s.weather.drift) * dt));
     const affinity = s.biteSpecies
       ? Math.exp(-Math.pow((s.biteSpecies.band - s.hookDepth) / 0.24, 2)) : 0.5;
-    s.shadow = Math.min(1, s.shadow + dt * (0.1 + affinity * 0.22) * s.tide.bite);
+    s.shadow = Math.min(1, s.shadow + dt * (0.1 + affinity * 0.22) * s.tide.bite * s.weather.bite);
     s.biteTimer -= dt * (0.55 + affinity * 0.9);
     s.nibbleTimer -= dt;
     if (s.nibbleTimer <= 0 && s.biteTimer > 0.7) {
@@ -464,6 +495,7 @@ function load() {
       s.owned[kind] = new Set(data.owned?.[kind] || [0]);
     }
     s.quest = { goal: 300 + (s.day - 1) * 150, bonus: 80 + (s.day - 1) * 40, done: false };
+    s.tide = tideForDay(s.day); s.weather = weatherForDay(s.day); s.hunt = huntForDay(s.day);
   } catch { /* a fresh pier */ }
 }
 
@@ -475,67 +507,85 @@ function stageShot(name) {
     { name: 'Mackerel', kg: 1.1, value: 16, rarity: 1, isNew: false, spotName: 'Sunny Pier', phaseName: 'Dawn' },
     { name: 'Red Snapper', kg: 3.4, value: 44, rarity: 2, isNew: false, spotName: 'Coral Reef', phaseName: 'Noon' },
     { name: 'Reef Grouper', kg: 7.8, value: 71, rarity: 3, isNew: true, spotName: 'Coral Reef', phaseName: 'Dusk' },
-    { name: 'Mackerel', kg: 0.9, value: 13, rarity: 1, isNew: false, spotName: 'Sunny Pier', phaseName: 'Dusk' },
+    { name: 'Bluefin Tuna', kg: 14.2, value: 132, rarity: 4, isNew: false, spotName: 'The Deep Drop', phaseName: 'Dusk' },
   ];
   s.log = seedLog;
-  s.seen = new Set(['anchovy', 'mackerel', 'snapper', 'grouper', 'mahi']);
-  s.bestCatch = seedLog[2];
-  s.earnedToday = 144;
-  s.coins = 486;
-  s.streak = 3; s.tide = tideForDay(1); s.perfects = 2;
+  s.seen = new Set(['anchovy', 'mackerel', 'snapper', 'grouper', 'mahi', 'tuna']);
+  s.bestCatch = seedLog[3];
+  s.earnedToday = 263;
+  s.coins = 618;
+  s.streak = 4; s.tide = tideForDay(1); s.perfects = 2;
+  const setHunt = (id, caught, done = false) => {
+    const base = { koi: [1, 300], eel: [1, 300], tuna: [2, 350], mahi: [2, 220], chest: [1, 400] }[id];
+    s.hunt = { speciesId: id, need: base[0], bonus: base[1], species: speciesById(id), caught, done };
+  };
   if (name === 'cover') {
+    // dusk, windy, a big mahi leaping at the surface mid-fight, combo live
     s.phaseIndex = 2; s.phase = PHASES[2];
     s.spot = spotById('reef');
+    s.weather = WEATHER[1]; // windy
+    setHunt('tuna', 1);
     s.gearTier = { rods: 1, lines: 1, lures: 1 };
     s.owned = { rods: new Set([0, 1]), lines: new Set([0, 1]), lures: new Set([0, 1]) };
     const mahi = speciesById('mahi');
     s.state = 'fighting';
-    s.hooked = { species: mahi, kg: 6.4, x: 648, y: 428, dir: -1, size: 118,
-      stamina: 3.4, staminaMax: 7.5, distance: 312 };
-    s.tension = 0.68; s.staminaFrac = 0.45; s.surging = false; s.hookDepth = 0.32;
+    s.hooked = { species: mahi, kg: 7.9, x: 664, y: 336, dir: -1, size: 152,
+      stamina: 3.1, staminaMax: 7.5, distance: 328 };
+    s.tension = 0.68; s.staminaFrac = 0.41; s.surging = false; s.hookDepth = 0.32;
+    s.holding = true;
     s.message = 'Mahi-mahi on! Hold to reel — let go when it surges';
     stockAmbient();
-    splash(648, true); bubbles(648, 428, 8);
+    splash(664, true); splash(612); bubbles(664, 380, 8);
     showPanel('log');
   } else if (name === 'bite') {
+    // dawn drizzle: the hunted Golden Koi closes on the hook, ! up
     s.phaseIndex = 0; s.phase = PHASES[0];
     s.spot = spotById('reef');
+    s.weather = WEATHER[2]; // drizzle
+    setHunt('koi', 0);
+    s.streak = 2;
     s.state = 'bite';
     s.bobber = { x: 632, y: WATER_Y + 13 };
     s.hookY = WATER_Y + 168;
-    s.hookDepth = 0.45; s.shadow = 0.92; s.biteSpecies = speciesById('koi');
+    s.hookDepth = 0.45; s.shadow = 0.95; s.biteSpecies = speciesById('koi');
     s.message = 'NOW! Press to hook it!';
     stockAmbient();
-    s.ambient.unshift({ species: speciesById('koi'), x: 590, y: s.hookY + 6, dir: 1, size: 92, speed: 0, phase: 2, shade: 0.15 });
     splash(632, true); bubbles(632, s.hookY, 6);
     showPanel('log');
   } else if (name === 'catch') {
-    s.phaseIndex = 1; s.phase = PHASES[1];
-    s.spot = spotById('deep');
-    s.gearTier = { rods: 1, lines: 1, lures: 1 };
-    s.owned = { rods: new Set([0, 1]), lines: new Set([0, 1]), lures: new Set([0, 1]) };
+    // the legendary lands: Golden Koi, new species, hunt complete, combo ×5
+    s.phaseIndex = 0; s.phase = PHASES[0];
+    s.spot = spotById('reef');
+    s.weather = WEATHER[0]; // clear
+    setHunt('koi', 1, true);
+    s.gearTier = { rods: 1, lines: 1, lures: 3 };
+    s.owned = { rods: new Set([0, 1]), lines: new Set([0, 1]), lures: new Set([0, 3]) };
     s.log = [...seedLog,
-      { name: 'Bluefin Tuna', kg: 21.6, value: 168, rarity: 4, isNew: true, spotName: 'The Deep Drop', phaseName: 'Noon' }];
-    s.earnedToday = 312; s.coins = 654; s.quest.done = true;
+      { name: 'Golden Koi', kg: 3.1, value: 312, rarity: 5, isNew: true, spotName: 'Coral Reef', phaseName: 'Dawn' }];
+    s.seen.add('koi');
+    s.earnedToday = 875; s.coins = 1230; s.quest.done = true; s.streak = 5;
     s.bestCatch = s.log[s.log.length - 1];
     s.state = 'caught';
     s.message = '';
     stockAmbient();
-    showCatchCard(speciesById('tuna'), 21.6, 168, true);
+    showCatchCard(speciesById('koi'), 3.1, 312, true, 300);
     showPanel('log');
   } else if (name === 'shop') {
+    // night over the deep: shop open, Moon Eel hunted, its glow below
     s.phaseIndex = 3; s.phase = PHASES[3];
     s.spot = spotById('deep');
+    s.weather = WEATHER[0]; // clear
+    setHunt('eel', 0);
+    s.streak = 0;
     s.coins = 640;
     s.gearTier = { rods: 1, lines: 0, lures: 3 };
     s.owned = { rods: new Set([0, 1]), lines: new Set([0]), lures: new Set([0, 3]) };
     s.state = 'waiting';
     s.bobber = { x: 640, y: WATER_Y + 2 };
     s.hookY = WATER_Y + 286;
-    s.hookDepth = 0.88; s.shadow = 0.75; s.biteSpecies = speciesById('eel');
+    s.hookDepth = 0.88; s.shadow = 0.8; s.biteSpecies = speciesById('eel');
     s.message = 'Night over The Deep Drop — glow worm down';
     stockAmbient();
-    s.ambient.unshift({ species: speciesById('eel'), x: 826, y: s.hookY + 6, dir: -1, size: 128, speed: 0, phase: 4, shade: 0.05 });
     bubbles(640, s.hookY, 7);
     showPanel('shop');
   }

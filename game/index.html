@@ -15,9 +15,9 @@
     <div class="hud-chip" id="hud-day">Day 1</div>
     <div class="hud-chip" id="hud-clock">🌅 Dawn</div>
     <div class="hud-chip gold" id="hud-coins">🪙 120</div>
-    <div class="hud-chip" id="hud-catches">🐟 0 caught</div>
-    <div class="hud-chip quest" id="hud-quest">Target: earn 300 today</div>
-    <div class="hud-chip tide" id="hud-tide">🌊 Spring tide</div>
+    <div class="hud-chip weather" id="hud-weather">🌬 Windy · 🌊 Spring tide</div>
+    <div class="hud-chip hunt" id="hud-hunt">🎯 Hunt: Golden Koi 0/1 · +300</div>
+    <div class="hud-chip combo" id="hud-combo" hidden>🔥 Combo ×2</div>
     <nav id="spots" aria-label="Fishing spots"></nav>
   </header>
 
@@ -38,6 +38,7 @@
     <h2 id="catch-name">Mahi-mahi</h2>
     <p id="catch-meta">4.2 kg · Coral Reef · Dusk</p>
     <p id="catch-value">+86 coins</p>
+    <p id="catch-bonus"></p>
     <p id="catch-note">A green-gold sprinter. It jumped twice.</p>
     <button id="catch-ok" type="button">Keep fishing (Space)</button>
   </div>
@@ -49,10 +50,8 @@
   </div>
 
   <footer id="hints">
-    <span><b>Hold &amp; release</b> mouse / Space — cast</span>
-    <span><b>Press fast</b> on the <b>!</b> — hook</span>
-    <span><b>Hold</b> to reel · <b>let go</b> when it surges</span>
-    <span><b>↑ ↓</b> fish your depth</span>
+    <span><b>Hold &amp; release</b> — cast · <b>press fast</b> on the <b>!</b> — hook</span>
+    <span><b>Hold</b> to reel · <b>let go</b> when it surges · <b>↑ ↓</b> depth</span>
     <span><b>1 2 3</b> spots · <b>T</b> hour · <b>B</b> shop · <b>L</b> log</span>
   </footer>
 </div>

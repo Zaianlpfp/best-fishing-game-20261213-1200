@@ -21,6 +21,19 @@ request, every fish drawn and every sound synthesised in code.
   faster for a PERFECT HOOK (perfects stack a coin bonus).
 - **The tide turns daily** — spring, rising, slack or falling: each tide
   changes bite speed and drifts your bobber with the current.
+- **The Legendary Hunt** — every dawn names one rare species (Golden Koi,
+  Moon Eel, Bluefin Tuna, Mahi-mahi or the Sunken Chest) with a quota and a
+  fat coin bonus, tracked in the HUD and the ledger with progress pips and
+  where/when to find it. The hunted species bites more often that day, its
+  shadow is called out as it circles your hook, and landing the quota pays
+  the bonus on the catch card.
+- **Combo streaks** — consecutive landed fish build a combo (×2, ×3, …)
+  that multiplies every catch up to ×2.0, shown as a big badge mid-fight
+  and in the HUD. Lose one fish and the combo is gone.
+- **Daily weather** — clear, windy or drizzle, on top of the tide: wind
+  chops the surface and drifts the bobber, drizzle rings the water and
+  brings bites quicker, clear days let you sight-fish the shadows. The
+  sky, clouds, rain and whitecaps all show it.
 - **Fight, don't mash** — hold to reel while the tension needle sits in the
   green. The fish telegraphs its surge (a splash, “It gathers itself…”), then
   runs: let go or the line snaps. Too slack for too long and it slips the hook.

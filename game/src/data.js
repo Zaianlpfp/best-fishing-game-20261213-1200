@@ -47,7 +47,7 @@ export const SPECIES = [
     note: 'The line sang. Your arms will remember this.' },
   { id: 'koi', name: 'Golden Koi', spots: ['reef'], band: 0.45, kg: [1.5, 3.5], coins: 220,
     rarity: 5, activity: [2.2, 0, 0.5, 0], fight: { stamina: 6.5, surge: 1.1, temper: 1.0 },
-    body: '#ffd94d', back: '#f2a541', fin: '#fff3c4', shape: 'deep', marks: 'spots',
+    body: '#ffcf3d', back: '#e08a1e', fin: '#ffb454', shape: 'deep', marks: 'spots',
     note: 'Dawn only, and only for the patient. Luck, landed.' },
   { id: 'eel', name: 'Moon Eel', spots: ['deep', 'reef'], band: 0.85, kg: [2, 7], coins: 180,
     rarity: 5, activity: [0, 0, 0.6, 3], fight: { stamina: 9.5, surge: 1.35, temper: 1.25 },
@@ -104,18 +104,54 @@ export const TIDES = [
   { id:'falling', name:'Falling tide', icon:'↘', bite:1.0, drift:-9, hint:'the current carries your bait out' },
 ];
 export const tideForDay = (day) => TIDES[(day * 7 + 2) % TIDES.length];
+
+// Daily weather: bite speed, bobber drift, and what the sky is doing.
+export const WEATHER = [
+  { id:'clear', name:'Clear', icon:'☀', bite:1.0, drift:0, hint:'glass water — sight-fish the shadows' },
+  { id:'windy', name:'Windy', icon:'🌬', bite:1.18, drift:16, hint:'chop on the surface — fish feed bold' },
+  { id:'drizzle', name:'Drizzle', icon:'🌦', bite:1.32, drift:5, hint:'rain rings the surface — bites come quick' },
+];
+export const weatherForDay = (day) => WEATHER[(day * 5 + 1) % WEATHER.length];
+
+// The Legendary Hunt: one rare species named each dawn. Land the quota
+// before night ends for a fat bonus; the hunted species also bites more
+// often that day (it is *around*, and everyone on the pier knows it).
+const HUNT_POOL = [
+  { speciesId:'koi', need:1, bonus:300 },
+  { speciesId:'eel', need:1, bonus:300 },
+  { speciesId:'tuna', need:2, bonus:350 },
+  { speciesId:'mahi', need:2, bonus:220 },
+  { speciesId:'chest', need:1, bonus:400 },
+];
+export function huntForDay(day) {
+  const h = HUNT_POOL[(day * 3 + 1) % HUNT_POOL.length];
+  return { ...h, species: speciesById(h.speciesId), caught:0, done:false };
+}
+export function huntHint(hunt) {
+  return {
+    koi:'dawn over the Coral Reef, mid band',
+    eel:'night in The Deep Drop, deep band — Glow Worm helps',
+    tuna:'noon in The Deep Drop, mid band',
+    mahi:'dusk over reef or deep, surface band',
+    chest:'the very bottom of The Deep Drop, any hour',
+  }[hunt.speciesId] || '';
+}
+
+// Combo: consecutive landed fish multiply every catch. Losing one resets it.
+export const comboMult = (streak) => 1 + Math.min(streak, 10) * 0.1;
 export function depthBandName(frac) {
   return frac < 0.34 ? 'surface band — mackerel & mahi water'
     : frac < 0.62 ? 'mid band — snapper & tuna water'
     : 'deep band — grouper, eel & chest country';
 }
-export function rollBite(spotId, phaseIndex, lure, castReach, rng = Math.random, hookDepth = null) {
+export function rollBite(spotId, phaseIndex, lure, castReach, rng = Math.random, hookDepth = null, huntId = null) {
   const pool = [];
   for (const sp of SPECIES) {
     if (!sp.spots.includes(spotId)) continue;
     let w = sp.activity[phaseIndex];
     if (w <= 0) continue;
     if (lure.favors.includes(sp.id)) w *= 3.2;
+    if (sp.id === huntId) w *= 2.6; // today's legendary is around
     if (sp.id === 'chest' || sp.id === 'boot') w *= 0.16;
     if (sp.rarity >= 4) w *= 0.35 + castReach * 0.9; // big fish live far out
     if (hookDepth !== null) { // fish your depth: species bite hardest in their own band
@@ -138,6 +174,5 @@ export function rollWeight(species, rng = Math.random) {
 
 export function catchValue(species, kg, streak) {
   const sizeBonus = 0.7 + 0.6 * ((kg - species.kg[0]) / (species.kg[1] - species.kg[0] || 1));
-  const streakBonus = 1 + Math.min(streak, 8) * 0.05;
-  return Math.max(1, Math.round(species.coins * sizeBonus * streakBonus));
+  return Math.max(1, Math.round(species.coins * sizeBonus * comboMult(streak)));
 }
